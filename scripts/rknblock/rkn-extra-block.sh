@@ -5,12 +5,16 @@
 #   OUT (RKN_EXTRA_OUT): сети VK/Max/OK — ИСХОДЯЩИЕ (OUTPUT + FORWARD, REJECT tcp-reset)
 # Списки обновляются ежедневно (systemd timer), заливка в ipset атомарная (temp -> swap).
 #
-# Команды: on | off | status | update | boot | set флаг=on|off... | log on|off|status | scan [файлы...]
+# Команды: on | off | status | update | boot | repair | set флаг=on|off... | log on|off|status | scan [файлы...]
 #   on      — включить (подгрузить списки если пустые, повесить прыжки в цепочки)
 #   off     — выключить (снять прыжки; наборы ipset сохраняются для мгновенного on)
-#   status  — состояние, размеры наборов, флаги, дата обновления баз, наличие правил
+#   status  — состояние, размеры наборов, флаги, дата обновления баз, наличие правил,
+#             автозапуск (boot_restore) и формат юнита (unit)
 #   update  — скачать свежие списки и атомарно перезалить наборы (пишет last_update)
 #   boot    — вызывается systemd при старте (update + восстановить прыжки если state=on)
+#   repair  — идемпотентно восстановить юниты с [Install], enable и живые правила
+#             (нужен для хостов, установленных до появления [Install]: после
+#             ребута boot-restore у них не запускался)
 #   set     — раздельные флаги block_in|block_out|log_in|log_out = on|off (по умолчанию on)
 #   log on  — журналировать срабатывания (journalctl -k -g RKN_EXTRA), по умолчанию ВЫКЛ
 #   scan    — ретроспектива: найти IP из списков в логах (по умолчанию nginx/auth)
@@ -23,6 +27,8 @@ LOG_STATE_FILE="$CONF_DIR/log_state"
 LOG_FILE="/var/log/rkn-extra-block.log"
 LOCK_FILE="/run/rkn-extra-block.lock"
 CONFIG_FILE="$CONF_DIR/config"
+UNIT_SERVICE="/etc/systemd/system/rkn-extra-block.service"
+UNIT_TIMER="/etc/systemd/system/rkn-extra-block.timer"
 
 IN_CHAIN="RKN_EXTRA_IN"
 OUT_CHAIN="RKN_EXTRA_OUT"
@@ -175,30 +181,175 @@ build_map() {
     return 0
 }
 
-apply_jumps() {
-    iptables -C INPUT -j "$IN_CHAIN" 2>/dev/null || iptables -I INPUT 1 -j "$IN_CHAIN"
-    iptables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null || iptables -I OUTPUT 1 -j "$OUT_CHAIN"
-    iptables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null || iptables -I FORWARD 1 -j "$OUT_CHAIN"
-    if have6; then
-        ip6tables -C INPUT -j "$IN_CHAIN" 2>/dev/null || ip6tables -I INPUT 1 -j "$IN_CHAIN" 2>/dev/null
-        ip6tables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null || ip6tables -I OUTPUT 1 -j "$OUT_CHAIN" 2>/dev/null
-        ip6tables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null || ip6tables -I FORWARD 1 -j "$OUT_CHAIN" 2>/dev/null
+# life-of-a-chain helpers ------------------------------------------------------
+# iptables-nft refuses to touch a chain that belongs to the legacy backend and
+# says so with "incompatible". Merely ignoring that error left the chain empty
+# (the lists were intact, the rules were not). Recreate such a chain through
+# nft itself and retry once; every other failure is reported and propagated.
+_chain_recreate() { # $1=iptables|ip6tables $2=ip|ip6 $3=chain
+    local bin="$1" fam="$2" ch="$3"
+    log "CHAIN-RECREATE $fam/$ch: incompatible backend, recreating via nft"
+    nft delete chain "$fam" filter "$ch" 2>>"$LOG_FILE" || true
+    "$bin" -N "$ch" 2>>"$LOG_FILE" || true
+}
+
+chain_ready() { # $1=bin $2=family $3=chain ; flush/create and report failure
+    local bin="$1" fam="$2" ch="$3" err
+    "$bin" -N "$ch" 2>/dev/null || true
+    if err=$("$bin" -F "$ch" 2>&1); then
+        return 0
     fi
+    case "$err" in
+        *incompatible*)
+            _chain_recreate "$bin" "$fam" "$ch"
+            if "$bin" -F "$ch" 2>>"$LOG_FILE"; then
+                log "CHAIN-OK $fam/$ch: recreated"
+                return 0
+            fi
+            ;;
+    esac
+    log "CHAIN-FAIL $fam/$ch: $err"
+    return 1
+}
+
+add_rule() { # $1=bin $2=family $3=chain $4=description, rest = iptables args
+    local bin="$1" fam="$2" ch="$3" desc="$4"; shift 4
+    local err
+    if err=$("$bin" -A "$ch" "$@" 2>&1); then
+        return 0
+    fi
+    case "$err" in
+        *incompatible*)
+            _chain_recreate "$bin" "$fam" "$ch"
+            if err=$("$bin" -A "$ch" "$@" 2>&1); then
+                log "RULE-RETRY-OK $desc"
+                return 0
+            fi
+            ;;
+    esac
+    log "RULE-FAIL $desc: $err"
+    return 1
+}
+
+apply_jumps() {
+    local rc=0
+    if ! iptables -C INPUT -j "$IN_CHAIN" 2>/dev/null; then
+        iptables -I INPUT 1 -j "$IN_CHAIN" || { log "JUMP-FAIL INPUT -> $IN_CHAIN"; rc=1; }
+    fi
+    if ! iptables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null; then
+        iptables -I OUTPUT 1 -j "$OUT_CHAIN" || { log "JUMP-FAIL OUTPUT -> $OUT_CHAIN"; rc=1; }
+    fi
+    if ! iptables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null; then
+        iptables -I FORWARD 1 -j "$OUT_CHAIN" || { log "JUMP-FAIL FORWARD -> $OUT_CHAIN"; rc=1; }
+    fi
+    if have6; then
+        ip6tables -C INPUT -j "$IN_CHAIN" 2>/dev/null || ip6tables -I INPUT 1 -j "$IN_CHAIN" 2>/dev/null || { log "JUMP-FAIL v6 INPUT -> $IN_CHAIN"; rc=1; }
+        ip6tables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null || ip6tables -I OUTPUT 1 -j "$OUT_CHAIN" 2>/dev/null || { log "JUMP-FAIL v6 OUTPUT -> $OUT_CHAIN"; rc=1; }
+        ip6tables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null || ip6tables -I FORWARD 1 -j "$OUT_CHAIN" 2>/dev/null || { log "JUMP-FAIL v6 FORWARD -> $OUT_CHAIN"; rc=1; }
+    fi
+    return "$rc"
+}
+
+set_count() { ipset list "$1" 2>/dev/null | grep -c '^[0-9]' || true; }
+
+# Verify the contour is actually usable, not merely "installed". A zero set
+# or a missing iptables jump means the app did nothing even though the
+# installer exited successfully; report that as a hard failure.
+cmd_verify() {
+    local fail=0
+    local st in4 in6 out4 out6
+    st=$(get_state)
+    in4=$(set_count "$IN_SET4"); in6=$(set_count "$IN_SET6")
+    out4=$(set_count "$OUT_SET4"); out6=$(set_count "$OUT_SET6")
+
+    if [ "$st" != "on" ]; then
+        echo "FAIL: state=$st (expected on)" >&2
+        fail=1
+    fi
+    echo "sets: in4=$in4 in6=$in6 out4=$out4 out6=$out6"
+    if [ "$in4" -le 0 ]; then
+        echo "FAIL: $IN_SET4 is empty - C24Be lists were not loaded" >&2
+        fail=1
+    fi
+    if [ "$out4" -le 0 ]; then
+        echo "FAIL: $OUT_SET4 is empty - C24Be lists were not loaded" >&2
+        fail=1
+    fi
+    if ! iptables -C INPUT -j "$IN_CHAIN" 2>/dev/null; then
+        echo "FAIL: missing iptables INPUT jump to $IN_CHAIN" >&2
+        fail=1
+    fi
+    if ! iptables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null; then
+        echo "FAIL: missing iptables OUTPUT jump to $OUT_CHAIN" >&2
+        fail=1
+    fi
+    if ! iptables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null; then
+        echo "FAIL: missing iptables FORWARD jump to $OUT_CHAIN" >&2
+        fail=1
+    fi
+
+    if block_flag block_in; then
+        if ! iptables -S "$IN_CHAIN" 2>/dev/null | grep -q -- '--match-set'; then
+            echo "FAIL: $IN_CHAIN has no blocking rule" >&2
+            fail=1
+        fi
+    fi
+    if block_flag block_out; then
+        if ! iptables -S "$OUT_CHAIN" 2>/dev/null | grep -q -- '--match-set'; then
+            echo "FAIL: $OUT_CHAIN has no blocking rule" >&2
+            fail=1
+        fi
+    fi
+
+    if have6; then
+        if [ "$in6" -gt 0 ] && ! ip6tables -C INPUT -j "$IN_CHAIN" 2>/dev/null; then
+            echo "FAIL: missing ip6tables INPUT jump to $IN_CHAIN" >&2
+            fail=1
+        fi
+        if [ "$out6" -gt 0 ] && ! ip6tables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null; then
+            echo "FAIL: missing ip6tables OUTPUT jump to $OUT_CHAIN" >&2
+            fail=1
+        fi
+        if [ "$out6" -gt 0 ] && ! ip6tables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null; then
+            echo "FAIL: missing ip6tables FORWARD jump to $OUT_CHAIN" >&2
+            fail=1
+        fi
+    fi
+
+    if [ "$fail" -eq 0 ]; then
+        echo "OK: RKN block active (in4=$in4 out4=$out4)"
+        return 0
+    fi
+    return 1
 }
 
 remove_jumps() {
-    while iptables -C INPUT -j "$IN_CHAIN" 2>/dev/null; do iptables -D INPUT -j "$IN_CHAIN"; done
-    while iptables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null; do iptables -D OUTPUT -j "$OUT_CHAIN"; done
-    while iptables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null; do iptables -D FORWARD -j "$OUT_CHAIN"; done
+    local rc=0
+    while iptables -C INPUT -j "$IN_CHAIN" 2>/dev/null; do
+        iptables -D INPUT -j "$IN_CHAIN" || { log "JUMP-DEL-FAIL INPUT -> $IN_CHAIN"; rc=1; break; }
+    done
+    while iptables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null; do
+        iptables -D OUTPUT -j "$OUT_CHAIN" || { log "JUMP-DEL-FAIL OUTPUT -> $OUT_CHAIN"; rc=1; break; }
+    done
+    while iptables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null; do
+        iptables -D FORWARD -j "$OUT_CHAIN" || { log "JUMP-DEL-FAIL FORWARD -> $OUT_CHAIN"; rc=1; break; }
+    done
     if have6; then
-        while ip6tables -C INPUT -j "$IN_CHAIN" 2>/dev/null; do ip6tables -D INPUT -j "$IN_CHAIN"; done
-        while ip6tables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null; do ip6tables -D OUTPUT -j "$OUT_CHAIN"; done
-        while ip6tables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null; do ip6tables -D FORWARD -j "$OUT_CHAIN"; done
+        while ip6tables -C INPUT -j "$IN_CHAIN" 2>/dev/null; do
+            ip6tables -D INPUT -j "$IN_CHAIN" || { log "JUMP-DEL-FAIL v6 INPUT -> $IN_CHAIN"; rc=1; break; }
+        done
+        while ip6tables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null; do
+            ip6tables -D OUTPUT -j "$OUT_CHAIN" || { log "JUMP-DEL-FAIL v6 OUTPUT -> $OUT_CHAIN"; rc=1; break; }
+        done
+        while ip6tables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null; do
+            ip6tables -D FORWARD -j "$OUT_CHAIN" || { log "JUMP-DEL-FAIL v6 FORWARD -> $OUT_CHAIN"; rc=1; break; }
+        done
     fi
+    return "$rc"
 }
 
 build_chains() {
-    local log_in="no" log_out="no" blk_in="no" blk_out="no"
+    local log_in="no" log_out="no" blk_in="no" blk_out="no" rc=0
     log_flag "log_in" && log_in="yes"
     log_flag "log_out" && log_out="yes"
     block_flag "block_in" && blk_in="yes"
@@ -206,80 +357,115 @@ build_chains() {
 
     # Правила ссылаются на наборы ipset: если набора нет (контур не установлен
     # или набор ещё не создан), цепочка остаётся пустой — без мусора в stderr.
-    iptables -N "$IN_CHAIN" 2>/dev/null || true
-    iptables -F "$IN_CHAIN"
-    if ipset list "$IN_SET4" >/dev/null 2>&1; then
-        if [ "$log_in" = "yes" ]; then
-            iptables -A "$IN_CHAIN" -m set --match-set "$IN_SET4" src -m conntrack --ctstate NEW \
-                -m limit --limit 10/min -j LOG --log-prefix "RKN_EXTRA_IN " --log-level 4
+    if chain_ready iptables ip "$IN_CHAIN"; then
+        if ipset list "$IN_SET4" >/dev/null 2>&1; then
+            if [ "$log_in" = "yes" ]; then
+                add_rule iptables ip "$IN_CHAIN" "IN log v4" -m set --match-set "$IN_SET4" src \
+                    -m conntrack --ctstate NEW -m limit --limit 10/min \
+                    -j LOG --log-prefix "RKN_EXTRA_IN " --log-level 4 || rc=1
+            fi
+            # Входящие от РКН-подсетей: тишина (DROP), только новые соединения
+            if [ "$blk_in" = "yes" ]; then
+                add_rule iptables ip "$IN_CHAIN" "IN drop v4" -m set --match-set "$IN_SET4" src \
+                    -m conntrack --ctstate NEW -j DROP || rc=1
+            fi
+        else
+            log "CHAIN-WARN $IN_CHAIN: набор $IN_SET4 отсутствует, цепочка пуста"
         fi
-        # Входящие от РКН-подсетей: тишина (DROP), только новые соединения
-        if [ "$blk_in" = "yes" ]; then
-            iptables -A "$IN_CHAIN" -m set --match-set "$IN_SET4" src -m conntrack --ctstate NEW -j DROP
-        fi
+    else
+        rc=1
     fi
 
-    iptables -N "$OUT_CHAIN" 2>/dev/null || true
-    iptables -F "$OUT_CHAIN"
-    if ipset list "$OUT_SET4" >/dev/null 2>&1; then
-        if [ "$log_out" = "yes" ]; then
-            iptables -A "$OUT_CHAIN" -p tcp -m set --match-set "$OUT_SET4" dst \
-                -m limit --limit 10/min -j LOG --log-prefix "RKN_EXTRA_OUT " --log-level 4
+    if chain_ready iptables ip "$OUT_CHAIN"; then
+        if ipset list "$OUT_SET4" >/dev/null 2>&1; then
+            if [ "$log_out" = "yes" ]; then
+                add_rule iptables ip "$OUT_CHAIN" "OUT log v4" -p tcp -m set --match-set "$OUT_SET4" dst \
+                    -m limit --limit 10/min -j LOG --log-prefix "RKN_EXTRA_OUT " --log-level 4 || rc=1
+            fi
+            # Исходящие к VK/Max/OK: штатный обрыв как в amnezia-blocker (REJECT)
+            if [ "$blk_out" = "yes" ]; then
+                add_rule iptables ip "$OUT_CHAIN" "OUT reject tcp v4" -p tcp -m set \
+                    --match-set "$OUT_SET4" dst -j REJECT --reject-with tcp-reset || rc=1
+                add_rule iptables ip "$OUT_CHAIN" "OUT reject v4" -m set \
+                    --match-set "$OUT_SET4" dst -j REJECT || rc=1
+            fi
+        else
+            log "CHAIN-WARN $OUT_CHAIN: набор $OUT_SET4 отсутствует, цепочка пуста"
         fi
-        # Исходящие к VK/Max/OK: штатный обрыв как в amnezia-blocker (REJECT)
-        if [ "$blk_out" = "yes" ]; then
-            iptables -A "$OUT_CHAIN" -p tcp -m set --match-set "$OUT_SET4" dst -j REJECT --reject-with tcp-reset
-            iptables -A "$OUT_CHAIN" -m set --match-set "$OUT_SET4" dst -j REJECT
-        fi
+    else
+        rc=1
     fi
 
     if have6; then
-        ip6tables -N "$IN_CHAIN" 2>/dev/null || true
-        ip6tables -F "$IN_CHAIN" 2>/dev/null
-        if ipset list "$IN_SET6" >/dev/null 2>&1; then
-            if [ "$log_in" = "yes" ]; then
-                ip6tables -A "$IN_CHAIN" -m set --match-set "$IN_SET6" src -m conntrack --ctstate NEW \
-                    -m limit --limit 10/min -j LOG --log-prefix "RKN_EXTRA_IN6 " --log-level 4 2>/dev/null
+        if chain_ready ip6tables ip6 "$IN_CHAIN"; then
+            if ipset list "$IN_SET6" >/dev/null 2>&1; then
+                if [ "$log_in" = "yes" ]; then
+                    add_rule ip6tables ip6 "$IN_CHAIN" "IN log v6" -m set --match-set "$IN_SET6" src \
+                        -m conntrack --ctstate NEW -m limit --limit 10/min \
+                        -j LOG --log-prefix "RKN_EXTRA_IN6 " --log-level 4 || rc=1
+                fi
+                if [ "$blk_in" = "yes" ]; then
+                    add_rule ip6tables ip6 "$IN_CHAIN" "IN drop v6" -m set --match-set "$IN_SET6" src \
+                        -m conntrack --ctstate NEW -j DROP || rc=1
+                fi
             fi
-            if [ "$blk_in" = "yes" ]; then
-                ip6tables -A "$IN_CHAIN" -m set --match-set "$IN_SET6" src -m conntrack --ctstate NEW -j DROP 2>/dev/null
-            fi
+        else
+            rc=1
         fi
 
-        ip6tables -N "$OUT_CHAIN" 2>/dev/null || true
-        ip6tables -F "$OUT_CHAIN" 2>/dev/null
-        if ipset list "$OUT_SET6" >/dev/null 2>&1; then
-            if [ "$log_out" = "yes" ]; then
-                ip6tables -A "$OUT_CHAIN" -p tcp -m set --match-set "$OUT_SET6" dst \
-                    -m limit --limit 10/min -j LOG --log-prefix "RKN_EXTRA_OUT6 " --log-level 4 2>/dev/null
+        if chain_ready ip6tables ip6 "$OUT_CHAIN"; then
+            if ipset list "$OUT_SET6" >/dev/null 2>&1; then
+                if [ "$log_out" = "yes" ]; then
+                    add_rule ip6tables ip6 "$OUT_CHAIN" "OUT log v6" -p tcp -m set --match-set "$OUT_SET6" dst \
+                        -m limit --limit 10/min -j LOG --log-prefix "RKN_EXTRA_OUT6 " --log-level 4 || rc=1
+                fi
+                if [ "$blk_out" = "yes" ]; then
+                    add_rule ip6tables ip6 "$OUT_CHAIN" "OUT reject tcp v6" -p tcp -m set \
+                        --match-set "$OUT_SET6" dst -j REJECT --reject-with tcp-reset || rc=1
+                    add_rule ip6tables ip6 "$OUT_CHAIN" "OUT reject v6" -m set \
+                        --match-set "$OUT_SET6" dst -j REJECT || rc=1
+                fi
             fi
-            if [ "$blk_out" = "yes" ]; then
-                ip6tables -A "$OUT_CHAIN" -p tcp -m set --match-set "$OUT_SET6" dst -j REJECT --reject-with tcp-reset 2>/dev/null
-                ip6tables -A "$OUT_CHAIN" -m set --match-set "$OUT_SET6" dst -j REJECT 2>/dev/null
-            fi
+        else
+            rc=1
         fi
     fi
+    return "$rc"
 }
 
 # --- commands ----------------------------------------------------------------
 
 cmd_update() {
     load_config
-    swap_list "$URL_IN4" "$IN_SET4" inet
+    local failed=0
+    swap_list "$URL_IN4" "$IN_SET4" inet || failed=1
     if have6; then
-        swap_list "$URL_IN6" "$IN_SET6" inet6
+        swap_list "$URL_IN6" "$IN_SET6" inet6 || failed=1
     else
         log "SKIP $IN_SET6: на хосте нет IPv6"
     fi
-    swap_list "$URL_OUT4" "$OUT_SET4" inet
+    swap_list "$URL_OUT4" "$OUT_SET4" inet || failed=1
     if have6; then
-        swap_list "$URL_OUT6" "$OUT_SET6" inet6
+        swap_list "$URL_OUT6" "$OUT_SET6" inet6 || failed=1
     else
         log "SKIP $OUT_SET6: на хосте нет IPv6"
     fi
     mkdir -p "$CONF_DIR"
-    build_map "$URL_MAP" "$CONF_DIR/nets.map"
-    date -u +%Y-%m-%dT%H:%M:%SZ > "$CONF_DIR/last_update"
+    build_map "$URL_MAP" "$CONF_DIR/nets.map" || log "MAP-FAIL: старый nets.map сохранён"
+
+    local in4 out4
+    in4=$(set_count "$IN_SET4"); out4=$(set_count "$OUT_SET4")
+    if [ "$in4" -le 0 ] || [ "$out4" -le 0 ]; then
+        log "UPDATE-FAIL: critical sets empty (in4=$in4 out4=$out4)"
+        echo "ERROR: C24Be lists are empty (in4=$in4 out4=$out4). Check the server's access to raw.githubusercontent.com." >&2
+        return 1
+    fi
+    if [ "$failed" -eq 0 ]; then
+        date -u +%Y-%m-%dT%H:%M:%SZ > "$CONF_DIR/last_update"
+    else
+        log "UPDATE-WARN: some lists failed, non-empty sets kept, last_update not changed"
+    fi
+    return 0
 }
 
 cmd_on() {
@@ -287,25 +473,51 @@ cmd_on() {
     if have6; then create_set "$IN_SET6" inet6; fi
     create_set "$OUT_SET4" inet
     if have6; then create_set "$OUT_SET6" inet6; fi
-    # Если наборы пустые (первый запуск / после ребута) — подгрузить
-    local n; n=$(ipset list "$IN_SET4" 2>/dev/null | grep -c '^[0-9]')
-    [ "$n" -lt 1 ] && cmd_update
-    build_chains
-    apply_jumps
+
+    local in4 out4
+    in4=$(set_count "$IN_SET4"); out4=$(set_count "$OUT_SET4")
+    if [ "$in4" -lt 1 ] || [ "$out4" -lt 1 ]; then
+        if ! cmd_update; then
+            set_state off
+            die "cannot enable: C24Be lists are empty; check server access to raw.githubusercontent.com"
+        fi
+    fi
+
+    if ! build_chains; then
+        set_state off
+        die "cannot enable: failed to rebuild iptables chains (see $LOG_FILE)"
+    fi
+    if ! apply_jumps; then
+        set_state off
+        die "cannot enable: failed to install iptables jumps"
+    fi
     set_state on
+    if ! cmd_verify; then
+        set_state off
+        die "cannot enable: verification failed (lists or iptables rules are not active)"
+    fi
     log "ON"
     echo "rkn-extra-block: ON"
     cmd_status_short
 }
 
 cmd_off() {
-    remove_jumps
+    if ! remove_jumps; then
+        log "OFF-FAIL: some iptables jumps could not be removed"
+        echo "ERROR: could not remove all iptables jumps" >&2
+        return 1
+    fi
     set_state off
+    if iptables -C INPUT -j "$IN_CHAIN" 2>/dev/null \
+            || iptables -C OUTPUT -j "$OUT_CHAIN" 2>/dev/null \
+            || iptables -C FORWARD -j "$OUT_CHAIN" 2>/dev/null; then
+        log "OFF-FAIL: iptables jumps are still present"
+        echo "ERROR: could not remove all iptables jumps" >&2
+        return 1
+    fi
     log "OFF"
     echo "rkn-extra-block: OFF (наборы ipset сохранены, повторное включение мгновенное)"
 }
-
-set_count() { ipset list "$1" 2>/dev/null | grep -c '^[0-9]'; }
 
 cmd_status() {
     local st; st=$(get_state)
@@ -319,6 +531,30 @@ cmd_status() {
     echo "  last_update: $(cat "$CONF_DIR/last_update" 2>/dev/null || echo '—')"
     if iptables -C INPUT -j "$IN_CHAIN" 2>/dev/null; then echo "  правила: iptables INPUT/OUTPUT/FORWARD — вешаются"; else echo "  правила: СНЯТЫ (блокировка неактивна)"; fi
     have6 && ip6tables -C INPUT -j "$IN_CHAIN" 2>/dev/null && echo "  правила v6: вешаются"
+    if [ "$st" = "on" ]; then
+        if cmd_verify >/dev/null 2>&1; then echo "  health: ok"; else echo "  health: failed"; fi
+    else
+        echo "  health: off"
+    fi
+    echo "  boot_restore: $(boot_restore_state)"
+    if unit_has_install; then echo "  unit: ok"; else echo "  unit: legacy"; fi
+}
+
+# enabled = systemd will run `boot` after a reboot. Older installs shipped a
+# unit without [Install] (systemctl is-enabled -> static), so their rules were
+# silently not restored after reboot even though the lists stayed intact.
+boot_restore_state() {
+    local en
+    en=$(systemctl is-enabled rkn-extra-block.service 2>/dev/null || true)
+    case "$en" in
+        enabled|enabled-runtime) echo enabled ;;
+        disabled|masked|masked-runtime) echo disabled ;;
+        *) echo unknown ;;
+    esac
+}
+
+unit_has_install() {
+    [ -f "$UNIT_SERVICE" ] && grep -qs '^\[Install\]' "$UNIT_SERVICE"
 }
 
 cmd_status_short() {
@@ -328,14 +564,42 @@ cmd_status_short() {
 cmd_boot() {
     load_config
     ensure_deps
-    cmd_update
+    if ! cmd_update; then
+        log "BOOT-FAIL: lists empty, rules not applied"
+        exit 1
+    fi
     if [ "$(get_state)" = "on" ]; then
-        build_chains
-        apply_jumps
+        if ! build_chains; then
+            log "BOOT-FAIL: iptables chains could not be rebuilt"
+            exit 1
+        fi
+        if ! apply_jumps; then
+            log "BOOT-FAIL: iptables jumps could not be restored"
+            exit 1
+        fi
+        if ! cmd_verify; then
+            log "BOOT-FAIL: verification failed"
+            exit 1
+        fi
         log "BOOT: восстановлено состояние ON"
     else
         log "BOOT: состояние OFF, только наборы обновлены"
     fi
+}
+
+# Re-attach jumps and verify only when the contour is supposed to be on.
+ensure_live_if_on() {
+    if [ "$(get_state)" = "on" ]; then
+        if ! apply_jumps; then
+            log "LIVE-FAIL: iptables jumps could not be restored"
+            return 1
+        fi
+        if ! cmd_verify; then
+            log "LIVE-FAIL: verification failed"
+            return 1
+        fi
+    fi
+    return 0
 }
 
 cmd_log() {
@@ -345,7 +609,16 @@ cmd_log() {
             echo on > "$LOG_STATE_FILE"
             echo on > "$CONF_DIR/log_in"
             echo on > "$CONF_DIR/log_out"
-            build_chains   # пересобрать цепочки с LOG-правилами (прыжки не трогаем)
+            if ! build_chains; then   # пересобрать цепочки с LOG-правилами (прыжки не трогаем)
+                set_state off
+                log "LOG-FAIL: chains could not be rebuilt"
+                return 1
+            fi
+            if ! ensure_live_if_on; then
+                set_state off
+                log "LOG-FAIL: logging change was not applied"
+                return 1
+            fi
             log "LOGGING ON"
             echo "Журналирование ВКЛ — срабатывания: journalctl -k -g RKN_EXTRA (лимит 10/мин)"
             ;;
@@ -354,7 +627,16 @@ cmd_log() {
             mkdir -p "$CONF_DIR"
             echo off > "$CONF_DIR/log_in"
             echo off > "$CONF_DIR/log_out"
-            build_chains
+            if ! build_chains; then
+                set_state off
+                log "LOG-FAIL: chains could not be rebuilt"
+                return 1
+            fi
+            if ! ensure_live_if_on; then
+                set_state off
+                log "LOG-FAIL: logging change was not applied"
+                return 1
+            fi
             log "LOGGING OFF"
             echo "Журналирование ВЫКЛ"
             ;;
@@ -379,7 +661,16 @@ cmd_set() {
             *) die "set: неизвестная пара '$pair' (нужно block_in|block_out|log_in|log_out = on|off)" ;;
         esac
     done
-    build_chains
+    if ! build_chains; then
+        set_state off
+        log "SET-FAIL: flags were saved but chains could not be rebuilt"
+        return 1
+    fi
+    if ! ensure_live_if_on; then
+        set_state off
+        log "SET-FAIL: flags were saved but rules are not active"
+        return 1
+    fi
     log "SET: $*"
     flags_line
 }
@@ -458,6 +749,76 @@ cmd_clearscans() {
     echo "журнал сканирований обнулён (старое из kernel-журнала повторно подхвачено не будет)"
 }
 
+# --- boot-restore repair -----------------------------------------------------
+# Единый источник юнитов для repair — встроенные heredoc-копии. Причина: repair
+# должен чинить хост без сети и без остальных файлов репозитория (панель может
+# вызвать старую копию скрипта). Содержимое совпадает с
+# scripts/rknblock/rkn-extra-block.{service,timer}; менять их нужно вместе.
+write_units() {
+    mkdir -p /etc/systemd/system
+    cat > "$UNIT_SERVICE.tmp" <<'EOF'
+[Unit]
+Description=RKN extra block (C24Be lists): boot restore + daily list update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rkn-extra-block boot
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    mv -f "$UNIT_SERVICE.tmp" "$UNIT_SERVICE"
+    chmod 0644 "$UNIT_SERVICE"
+
+    cat > "$UNIT_TIMER.tmp" <<'EOF'
+[Unit]
+Description=Daily RKN extra block list update (C24Be/AS_Network_List)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=2h
+Persistent=true
+Unit=rkn-extra-block.service
+
+[Install]
+WantedBy=timers.target
+EOF
+    mv -f "$UNIT_TIMER.tmp" "$UNIT_TIMER"
+    chmod 0644 "$UNIT_TIMER"
+}
+
+# Идемпотентно: юниты -> daemon-reload -> enable timer/service -> живые правила.
+# Работает и от root, и через sudo (systemd всё равно запускает скрипт от root).
+cmd_repair() {
+    [ "$(id -u)" -eq 0 ] || die "repair: нужен root (запустите через sudo)"
+    command -v systemctl >/dev/null 2>&1 || die "repair: systemctl не найден"
+
+    write_units
+    systemctl daemon-reload || die "repair: systemctl daemon-reload failed"
+    systemctl enable rkn-extra-block.timer || die "repair: could not enable rkn-extra-block.timer"
+    systemctl enable --now rkn-extra-block.timer || die "repair: could not start rkn-extra-block.timer"
+    systemctl enable rkn-extra-block.service || die "repair: could not enable rkn-extra-block.service"
+
+    local en
+    en=$(systemctl is-enabled rkn-extra-block.service 2>/dev/null || true)
+    if [ "$en" != "enabled" ]; then
+        die "repair: rkn-extra-block.service is '${en:-unknown}' after enable (expected enabled)"
+    fi
+
+    if [ "$(get_state)" = "on" ]; then
+        # cmd_on переиспользует уже загруженные наборы (update только если пусты)
+        # и заканчивается verify; при провале state сбрасывается в off.
+        cmd_on
+        cmd_status
+    else
+        log "REPAIR: состояние off, только автозапуск и юниты"
+        echo "rkn-extra-block: boot restore repaired (state off, rules stay off)"
+        cmd_status
+    fi
+}
+
 # Полное удаление контура: прыжки, цепочки, наборы, юниты, скрипты, конфиги, логи.
 # Вызывается панелью при удалении приложения; может запускаться из копии в /tmp
 # (сам себя установленный скрипт при этом тоже удалит — inode останется у процесса).
@@ -495,12 +856,14 @@ case "${1:-}" in
     on)      lock; ensure_deps; cmd_on ;;
     off)     lock; ensure_deps; cmd_off ;;
     status)  cmd_status ;;
-    update)  lock; ensure_deps; cmd_update; cmd_status_short ;;
+    verify)  ensure_deps; cmd_verify ;;
+    update)  lock; ensure_deps; cmd_update || exit $?; cmd_status_short ;;
     boot)    lock; cmd_boot ;;
+    repair|ensure-boot) lock; cmd_repair ;;
     log)     lock; ensure_deps; shift; cmd_log "${1:-status}" ;;
     scan)    shift; cmd_scan "$@" ;;
     set)     lock; ensure_deps; shift; cmd_set "$@" ;;
     clearscans) lock; cmd_clearscans ;;
     uninstall) lock; ensure_deps; cmd_uninstall ;;
-    *) echo "Использование: rkn-extra-block {on|off|status|update|boot|set флаг=on|off...|log on|off|status|scan [файлы...]|clearscans|uninstall}" >&2; exit 2 ;;
+    *) echo "Использование: rkn-extra-block {on|off|status|verify|update|boot|repair|set флаг=on|off...|log on|off|status|scan [файлы...]|clearscans|uninstall}" >&2; exit 2 ;;
 esac

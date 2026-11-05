@@ -426,6 +426,7 @@
     let searchTimeout = null;
 
     const serversData = {{ servers | tojson }};
+    const protocolLabels = {{ server_protocol_labels | tojson }};
 
     function populateTimeSelect(selectId) {
         const select = document.getElementById(selectId);
@@ -796,7 +797,7 @@
             if (info.installed && key !== 'exit') {  // exit node has no client connections
                 const opt = document.createElement('option');
                 opt.value = key;
-                opt.textContent = key === 'awg' ? 'AmneziaWG' : (key === 'awg2' ? 'AmneziaWG 2.0' : (key === 'awg_legacy' ? 'AWG Legacy' : (key === 'xray' ? 'Xray' : key.toUpperCase())));
+                opt.textContent = (protocolLabels[serverId] || {})[key] || key;
                 select.appendChild(opt);
                 count++;
             }
@@ -1079,7 +1080,24 @@
                 body.telemt_max_conns = parseInt(document.getElementById('ucTelemtMaxConns').value) || null;
             }
 
+            // Keep the same operation across a timeout/reload. It is not a
+            // credential. Clear it only after a confirmed successful response.
+            const operationKey = 'peer-create:' + JSON.stringify([
+                currentUserId, body.server_id, body.protocol, body.name]);
+            try {
+                let operationId = sessionStorage.getItem(operationKey);
+                if (!operationId) {
+                    const bytes = crypto.getRandomValues(new Uint8Array(16));
+                    bytes[6] = (bytes[6] & 15) | 64;
+                    bytes[8] = (bytes[8] & 63) | 128;
+                    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+                    operationId = `${hex.slice(0,8)}-${hex.slice(8,12)}-${hex.slice(12,16)}-${hex.slice(16,20)}-${hex.slice(20)}`;
+                    sessionStorage.setItem(operationKey, operationId);
+                }
+                body.operation_id = operationId;
+            } catch (e) { /* Backend uses a stable request identity fallback. */ }
             const result = await apiCall(`/api/users/${currentUserId}/connections/add`, 'POST', body);
+            try { sessionStorage.removeItem(operationKey); } catch (e) {}
             showToast(_('connection_created').replace('{}', body.name), 'success');
             closeModal('addUserConnModal');
 
@@ -1150,14 +1168,14 @@
                 // frames this peer's card there.
                 const serverLink = `/server/${sid}?protocol=${encodeURIComponent(proto)}&highlight=${encodeURIComponent(c.client_id)}`;
                 listEl.innerHTML += `
-                    <div class="client-item" data-maxspeed="${maxSpeed}">
+                    <div class="client-item" data-maxspeed="${maxSpeed}" data-server-id="${sid}" data-protocol="${escapeHtml(proto)}" data-client-id="${escapeHtml(c.client_id)}" data-peer-name="${escapeHtml(name)}">
                         <div class="client-info" style="${disabledStyle}">
                             <div class="client-avatar">${escapeHtml((name[0] || '🔗').toUpperCase())}</div>
                             <div>
                                 <div class="client-name">${escapeHtml(name)}${ip ? ` <span class="client-ip">${escapeHtml(ip)}</span>` : ''}</div>
                                 <div class="client-meta">
                                     <span>🖥 <a href="${serverLink}" target="_blank" rel="noopener" style="color:var(--primary); text-decoration:underline;">${escapeHtml(c.server_name || '')}</a></span>
-                                    <span>${escapeHtml(proto === 'awg' ? 'AmneziaWG' : (proto === 'awg2' ? 'AmneziaWG 2.0' : (proto === 'awg_legacy' ? 'AWG Legacy' : (proto === 'xray' ? 'Xray' : (proto === 'wireguard' ? 'WireGuard' : proto.toUpperCase())))))}</span>
+                                    <span>${escapeHtml(c.protocol_name || (protocolLabels[sid] || {})[proto] || proto)}</span>
                                     ${dateStr ? `<span>📅 ${dateStr}</span>` : ''}
                                     <span class="traffic-badge traffic-limit" title="${_('max_speed')}">${maxSpeed > 0 ? '🐢 ' + maxSpeed + ' Mbps' : '⚡<span style="font-size:1.25em; line-height:0;">∞</span>'}</span>
                                     ${c.data_sent ? `<span class="traffic-badge traffic-down">↓ ${escapeHtml(c.data_sent)}</span>` : ''}
@@ -1169,54 +1187,60 @@
                             <button class="btn btn-secondary btn-sm btn-icon" onclick="renameUserConnection(${sid}, '${escapeJs(c.client_id)}', '${escapeJs(proto)}', '${escapeJs(name)}')" title="${_('rename')}">${ICON_PENCIL}</button>
                             <button class="btn btn-secondary btn-sm btn-icon" onclick="showUserConnectionConfig(${sid}, '${escapeJs(c.client_id)}', '${escapeJs(proto)}', '${escapeJs(name)}')" title="${_('config')}">📄</button>
                             <button class="btn btn-secondary btn-sm btn-icon ${toggleCls}" onclick="toggleUserConnection(${sid}, '${escapeJs(c.client_id)}', '${escapeJs(proto)}', ${!enabled}, this)" title="${toggleTitle}">💡</button>
-                            <button class="btn btn-secondary btn-sm btn-icon" onclick="unlinkUserConnection(${sid}, '${escapeJs(c.client_id)}', '${escapeJs(proto)}', '${escapeJs(name)}')" title="${_('unlink_key_title').replace('{}', name).replace('{}', currentConnsUsername)}">✂️</button>
-                            <button class="btn btn-danger btn-sm btn-icon" onclick="removeUserConnection(${sid}, '${escapeJs(c.client_id)}', '${escapeJs(proto)}', '${escapeJs(name)}')" title="${_('delete')}">${ICON_TRASH}</button>
+                            <button class="btn btn-secondary btn-sm btn-icon" onclick="unlinkUserConnection(${sid}, '${escapeJs(c.client_id)}', '${escapeJs(proto)}', '${escapeJs(name)}', ${enabled})" title="${_('unlink_key_title').replace('{}', name).replace('{}', currentConnsUsername)}">✂️</button>
+                            <button class="btn btn-danger btn-sm btn-icon" onclick="removeUserConnection(${sid}, '${escapeJs(c.client_id)}', '${escapeJs(proto)}', '${escapeJs(name)}', ${enabled})" title="${_('delete')}">${ICON_TRASH}</button>
                         </div>
                     </div>
                 `;
             });
+            PeerQueue.reapplyRowStates();
         } catch (err) {
             listEl.innerHTML = `<div style="color:#ef4444;padding:var(--space-md);">${_('error')}: ${err.message}</div>`;
         }
     }
 
-    async function unlinkUserConnection(serverId, clientId, proto, name) {
+    window.peerQueueOnIdle = function () {
+        if (currentConnsUserId !== null) viewUserConnections(currentConnsUserId, currentConnsUsername);
+    };
+
+    async function unlinkUserConnection(serverId, clientId, proto, name, enabled) {
         if (!confirm(_('unlink_confirm'))) return;
+        const payload = {
+            server_id: serverId, protocol: proto, client_id: clientId,
+        };
         try {
-            await apiCall(`/api/users/${currentConnsUserId}/connections/unlink`, 'POST', {
-                server_id: serverId, protocol: proto, client_id: clientId,
-            });
+            await apiCall(`/api/users/${currentConnsUserId}/connections/unlink`, 'POST', payload);
             showToast(_('conn_unlinked'), 'success');
             viewUserConnections(currentConnsUserId, currentConnsUsername);
         } catch (err) {
-            showToast(`${_('error')}: ` + err.message, 'error');
+            const code = err.payload && err.payload.code;
+            if (code === 'peer_active_stop_required' && err.payload.can_stop) {
+                if (!confirm(_('unlink_stop_and_unlink_confirm'))) return;
+                payload.stop = true;
+            } else if (code === 'final_counter_read_failed' && err.payload.can_force) {
+                if (!confirm(_('unlink_unverified_confirm'))) return;
+                payload.allow_unverified = true;
+            } else {
+                showToast(`${_('error')}: ` + err.message, 'error');
+                return;
+            }
+            try {
+                await apiCall(`/api/users/${currentConnsUserId}/connections/unlink`, 'POST', payload);
+                showToast(_('conn_unlinked'), 'success');
+                viewUserConnections(currentConnsUserId, currentConnsUsername);
+            } catch (retryErr) {
+                showToast(`${_('error')}: ` + retryErr.message, 'error');
+            }
         }
     }
 
-    function lockConnRow(btn, lock) {
-        const row = btn ? btn.closest('.client-item') : null;
-        if (!row) return null;
-        row.classList.toggle('client-toggling', lock);
-        row.querySelectorAll('button').forEach(b => b.disabled = lock);
-        return row;
-    }
-
-    async function toggleUserConnection(serverId, clientId, proto, enable, btn) {
-        const original = btn.innerHTML;
-        lockConnRow(btn, true);
-        btn.innerHTML = '<span class="spinner"></span>';
-        try {
-            showToast(enable ? _('enable_connection_progress') : _('disable_connection_progress'), 'info');
-            await apiCall(`/api/servers/${serverId}/connections/toggle`, 'POST', {
-                protocol: proto, client_id: clientId, enable: enable,
-            });
-            showToast(enable ? _('connection_enabled') : _('connection_disabled'), 'success');
-            viewUserConnections(currentConnsUserId, currentConnsUsername);
-        } catch (err) {
-            lockConnRow(btn, false);
-            btn.innerHTML = original;
-            showToast(`${_('error')}: ` + err.message, 'error');
-        }
+    function toggleUserConnection(serverId, clientId, proto, enable, btn) {
+        const row = btn && btn.closest('.client-item');
+        PeerQueue.enqueue({
+            serverId: serverId, protocol: proto, clientId: clientId,
+            peerName: row ? row.dataset.peerName : clientId,
+            action: enable ? 'enable' : 'disable',
+        });
     }
 
     async function renameUserConnection(serverId, clientId, proto, oldName) {
@@ -1233,17 +1257,12 @@
         }
     }
 
-    async function removeUserConnection(serverId, clientId, proto, name) {
+    function removeUserConnection(serverId, clientId, proto, name, enabled) {
         if (!confirm(`${_('delete')}: ${name}?`)) return;
-        try {
-            await apiCall(`/api/servers/${serverId}/connections/remove`, 'POST', {
-                protocol: proto, client_id: clientId,
-            });
-            showToast(_('success'), 'success');
-            viewUserConnections(currentConnsUserId, currentConnsUsername);
-        } catch (err) {
-            showToast(`${_('error')}: ` + err.message, 'error');
-        }
+        PeerQueue.enqueue({
+            serverId: serverId, protocol: proto, clientId: clientId,
+            peerName: name, action: 'delete',
+        });
     }
 
     // Config tabs

@@ -3,12 +3,30 @@
 # Скачивает скрипты из репозитория панели и ставит их + systemd-юниты.
 set -euo pipefail
 
+# An interactive prompt (needrestart, tzdata, ...) would hang the panel's SSH run.
+export DEBIAN_FRONTEND=noninteractive
+
 RAW="https://raw.githubusercontent.com/PRVTPRO/Amnezia-Web-Panel/main/scripts/rknblock"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+# A half-configured package left by an earlier failure makes every subsequent
+# apt-get call fail with "dpkg returned an error code (1)". Report the real
+# cause instead of apport noise, and do not try to repair the host silently.
+AUDIT=$(dpkg --audit 2>&1 || true)
+if [ -n "$AUDIT" ]; then
+    echo "ERROR: dpkg is in an inconsistent state. Run 'sudo dpkg --configure -a' on the server, then retry." >&2
+    echo "$AUDIT" >&2
+    exit 1
+fi
+
 apt-get update -qq
-apt-get install -y -qq ipset iptables curl util-linux >/dev/null
+APT_LOG="$TMP/apt.log"
+if ! apt-get install -y -qq ipset iptables curl util-linux >"$APT_LOG" 2>&1; then
+    echo "ERROR: package installation failed (ipset iptables curl util-linux)." >&2
+    tail -n 30 "$APT_LOG" >&2
+    exit 1
+fi
 command -v flock >/dev/null || { echo "flock not found (util-linux)" >&2; exit 1; }
 
 mkdir -p "$TMP/repo"
@@ -36,13 +54,33 @@ EOF
 systemctl daemon-reload
 systemctl enable --now rkn-extra-block.timer
 systemctl enable rkn-extra-block.service
+# A unit without [Install] makes `systemctl enable` a no-op that reports
+# "static": the timer is fine, but nothing restores the rules after a reboot.
+ENABLED_STATE=$(systemctl is-enabled rkn-extra-block.service 2>/dev/null || true)
+if [ "$ENABLED_STATE" != "enabled" ]; then
+    echo "ERROR: rkn-extra-block.service is not enabled after install (state: ${ENABLED_STATE:-unknown})." >&2
+    echo "       Boot restore would not run; check /etc/systemd/system/rkn-extra-block.service for [Install]." >&2
+    exit 1
+fi
 systemctl enable --now rkn-agent.timer
 
-# Первый запуск: подгрузить списки (включая nets.map для агента) и включить
-/usr/local/sbin/rkn-extra-block on
+# Первый запуск: подгрузить списки (включая nets.map для агента) и включить.
+# `on` now verifies sets and iptables jumps; a zero-list install must fail
+# instead of reporting a working contour that blocks nothing.
+if ! /usr/local/sbin/rkn-extra-block on; then
+    echo "ERROR: rkn-extra-block could not start (empty C24Be lists or iptables rules not applied)" >&2
+    /usr/local/sbin/rkn-extra-block status >&2 || true
+    exit 1
+fi
 
-# Статистике нужны LOG-правила: включаем журналирование (пересобирает цепочки)
-/usr/local/sbin/rkn-extra-block log on || true
+# Статистике нужны LOG-правила: включаем журналирование (пересобирает цепочки).
+# A failed logging rebuild also means the live rules may have been left
+# inconsistent, so do not report a successful install in that case.
+if ! /usr/local/sbin/rkn-extra-block log on; then
+    echo "ERROR: rkn-extra-block logging could not be enabled; blocking rules were not verified" >&2
+    /usr/local/sbin/rkn-extra-block status >&2 || true
+    exit 1
+fi
 
 touch /var/log/rkn-scans.json
 

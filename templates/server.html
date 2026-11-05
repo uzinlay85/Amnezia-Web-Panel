@@ -146,35 +146,126 @@
         color: var(--text-muted);
         font-size: 0.78rem;
     }
+    .ssh-trust-btn { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+    .ssh-trust-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); flex: 0 0 auto; }
+    .ssh-trust-btn.is-urgent { border-color: var(--warning); background: var(--warning-bg); color: var(--warning); }
+    .ssh-trust-dot.is-urgent { background: var(--warning); animation: sshTrustPulse 1.4s infinite; }
+    .ssh-trust-btn.is-danger { border-color: var(--danger); background: var(--danger-bg); color: var(--danger); font-weight: 700; box-shadow: 0 0 0 3px rgba(239, 68, 68, .12); }
+    .ssh-trust-dot.is-danger { background: var(--danger); animation: sshTrustPulse .9s infinite; }
+    .ssh-trust-dot.is-ok { background: var(--success); }
+    @keyframes sshTrustPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(1.35); } }
+    /* AmneziaWG plugin updates: the green dot is the only thing that pulses,
+       and only while an update is actually available. */
+    .awg-plugin-btn { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+    .awg-plugin-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); flex: 0 0 auto; }
+    .awg-plugin-btn.is-update { border-color: var(--success-border); background: var(--success-bg); color: var(--success); }
+    .awg-plugin-btn.is-update .awg-plugin-dot { background: var(--success); animation: awgPluginPulse 1.6s infinite; }
+    @keyframes awgPluginPulse {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, .55); }
+        50% { box-shadow: 0 0 0 6px rgba(34, 197, 94, 0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .awg-plugin-btn.is-update .awg-plugin-dot { animation: none; }
+    }
+    .awg-plugin-component { border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: var(--space-md); margin-bottom: var(--space-md); background: var(--bg-secondary); }
+    .awg-plugin-component-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-bottom: var(--space-xs); }
+    .awg-plugin-version { font-family: 'SF Mono', 'Fira Code', monospace; font-size: .82rem; }
+    .awg-plugin-updated { color: var(--success); font-weight: 700; }
+    .awg-plugin-log { font-family: 'SF Mono', 'Fira Code', monospace; font-size: .72rem; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: var(--space-sm); max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; }
+    .awg-plugin-stage { color: var(--text-muted); }
+    .awg-plugin-details { margin-top: var(--space-sm); }
+    .awg-plugin-details > summary { cursor: pointer; color: var(--text-muted); font-size: .8rem; user-select: none; list-style: none; }
+    .awg-plugin-details > summary::-webkit-details-marker { display: none; }
+    .awg-plugin-details > summary::before { content: '▸'; display: inline-block; width: 1em; transition: transform var(--transition-fast); }
+    .awg-plugin-details[open] > summary::before { transform: rotate(90deg); }
+    .awg-plugin-details > summary:hover { color: var(--text-primary); }
+    .awg-plugin-details[open] > summary { margin-bottom: 6px; }
+    /* Progress: the bar creeps inside the current stage so a multi-minute
+       DKMS build never looks frozen. */
+    .awg-progress { margin-top: var(--space-sm); }
+    .awg-progress-head { display: flex; justify-content: space-between; align-items: baseline; font-size: .8rem; color: var(--text-muted); margin-bottom: 6px; }
+    .awg-progress-percent { font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+    .awg-progress-track { height: 4px; border-radius: 999px; background: var(--bg-primary); border: 1px solid var(--border-color); overflow: hidden; }
+    .awg-progress-fill { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--success)); transition: width .5s ease; position: relative; overflow: hidden; }
+    .awg-progress-fill::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .35), transparent); transform: translateX(-100%); animation: awgProgressShimmer 1.6s infinite; }
+    @keyframes awgProgressShimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+    @media (prefers-reduced-motion: reduce) {
+        .awg-progress-fill { transition: none; }
+        .awg-progress-fill::after { animation: none; }
+    }
 </style>
 {% endblock %}
 
 {% block content %}
 {% if current_user and current_user.role == 'admin' %}
-<section class="card" id="ssh-trust-panel" style="margin-bottom: 20px; padding: 20px;">
-    <h2>{{ _('ssh_trust_title') }}</h2>
-    <p>{{ _('ssh_trust_warning') }}</p>
-    <button class="btn btn-secondary" type="button" onclick="inspectSSHTrust()">{{ _('ssh_trust_inspect') }}</button>
-    <pre id="ssh-trust-details" aria-live="polite" style="white-space: pre-wrap; overflow-wrap: anywhere;"></pre>
-    <div id="ssh-trust-confirmation" hidden>
-        <label><input id="ssh-trust-verified" type="checkbox"> {{ _('ssh_trust_verified') }}</label>
-        <button id="ssh-trust-save" class="btn btn-primary" type="button" onclick="confirmSSHTrust()">{{ _('ssh_trust_save') }}</button>
+<div class="modal-backdrop" id="sshTrustModal">
+    <div class="modal" style="max-width: 560px;">
+        <div class="modal-header">
+            <h2 class="modal-title">{{ _('ssh_trust_title') }}</h2>
+            <button class="modal-close" type="button" onclick="closeModal('sshTrustModal')">×</button>
+        </div>
+        <div class="modal-body" id="ssh-trust-panel">
+            <p class="text-muted" style="margin-top: 0;">{{ _('ssh_trust_warning') }}</p>
+            <button class="btn btn-secondary" type="button" onclick="inspectSSHTrust()">{{ _('ssh_trust_inspect') }}</button>
+            <pre id="ssh-trust-details" aria-live="polite" style="white-space: pre-wrap; overflow-wrap: anywhere;"></pre>
+            <div id="ssh-trust-confirmation" hidden>
+                <label><input id="ssh-trust-verified" type="checkbox"> {{ _('ssh_trust_verified') }}</label>
+                <button id="ssh-trust-save" class="btn btn-primary" type="button" onclick="confirmSSHTrust()">{{ _('ssh_trust_save') }}</button>
+            </div>
+        </div>
     </div>
-</section>
+</div>
 <script>
     let sshTrustToken = null;
+    function setSSHTrustButton(state) {
+        const btn = document.getElementById('sshTrustBtn');
+        const text = document.getElementById('sshTrustBtnText');
+        const dot = document.getElementById('sshTrustDot');
+        if (!btn || !text || !dot) return;
+        btn.classList.remove('is-urgent', 'is-danger', 'is-ok');
+        dot.classList.remove('is-urgent', 'is-danger', 'is-ok');
+        if (state === 'changed') {
+            btn.classList.add('is-danger');
+            dot.classList.add('is-danger');
+            text.textContent = {{ _('ssh_trust_button_changed') | tojson }};
+        } else if (state === 'urgent') {
+            btn.classList.add('is-urgent');
+            dot.classList.add('is-urgent');
+            text.textContent = {{ _('ssh_trust_button_urgent') | tojson }};
+        } else {
+            btn.classList.add('is-ok');
+            dot.classList.add('is-ok');
+            text.textContent = {{ _('ssh_trust_button') | tojson }};
+        }
+    }
+
+    function openSSHTrustModal() {
+        openModal('sshTrustModal');
+    }
+
+    async function loadSSHTrustStatus() {
+        try {
+            const data = await apiCall('/api/servers/{{ server_id }}/ssh-trust/status?server_uid=' + encodeURIComponent({{ server.uid | tojson }}));
+            setSSHTrustButton(data.status === 'trusted' ? 'ok' : 'urgent');
+        } catch (error) {
+            setSSHTrustButton('urgent');
+        }
+    }
     async function inspectSSHTrust() {
         sshTrustToken = null;
         document.getElementById('ssh-trust-confirmation').hidden = true;
         document.getElementById('ssh-trust-verified').checked = false;
         const details = document.getElementById('ssh-trust-details');
         try {
-            const data = await apiCall('/api/servers/{{ server_id }}/ssh-trust/inspect', 'POST');
+            const data = await apiCall('/api/servers/{{ server_id }}/ssh-trust/inspect?server_uid=' + encodeURIComponent({{ server.uid | tojson }}), 'POST');
             const labels = {unknown: {{ _('ssh_trust_unknown') | tojson }}, changed: {{ _('ssh_trust_changed') | tojson }}, trusted: {{ _('ssh_trust_trusted') | tojson }}};
             details.textContent = labels[data.status] + '\n' + data.host + ':' + data.port + '\n' +
                 {{ _('ssh_trust_new') | tojson }} + ': ' + data.algorithm + ' ' + data.fingerprint + '\n' +
                 {{ _('ssh_trust_old') | tojson }} + ':\n' + data.old_fingerprints.map(k => k.algorithm + ' ' + k.fingerprint).join('\n');
             sshTrustToken = data.token;
+            if (data.status === 'changed') setSSHTrustButton('changed');
+            else if (data.status === 'trusted') setSSHTrustButton('ok');
+            else setSSHTrustButton('urgent');
             document.getElementById('ssh-trust-confirmation').hidden = data.status === 'trusted';
         } catch (error) { details.textContent = error.message; }
     }
@@ -183,7 +274,7 @@
         const button = document.getElementById('ssh-trust-save');
         button.disabled = true;
         try {
-            await apiCall('/api/servers/{{ server_id }}/ssh-trust/confirm', 'POST', {token: sshTrustToken, confirmed: true});
+            await apiCall('/api/servers/{{ server_id }}/ssh-trust/confirm?server_uid=' + encodeURIComponent({{ server.uid | tojson }}), 'POST', {token: sshTrustToken, confirmed: true});
             location.reload();
         } catch (error) {
             sshTrustToken = null;
@@ -191,6 +282,398 @@
             document.getElementById('ssh-trust-details').textContent = error.message;
         } finally { button.disabled = false; }
     }
+    document.addEventListener('DOMContentLoaded', loadSSHTrustStatus);
+</script>
+
+<!-- ===== AmneziaWG plugin updates ===== -->
+<div class="modal-backdrop" id="awgPluginModal">
+    <div class="modal" style="max-width: 640px;">
+        <div class="modal-header">
+            <h2 class="modal-title">{{ _('awg_plugin_title') }}</h2>
+            <button class="modal-close" type="button" onclick="closeAwgPluginModal()">×</button>
+        </div>
+        <p class="text-muted" style="margin-top: 0;">{{ _('awg_plugin_intro') }}</p>
+        <div id="awgPluginComponents" aria-live="polite">
+            <p class="text-muted">{{ _('awg_plugin_loading') }}</p>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary" type="button" onclick="closeAwgPluginModal()">{{ _('awg_plugin_close') }}</button>
+        </div>
+    </div>
+</div>
+<script>
+    let awgPluginStatus = null;
+    const awgPluginOps = {};
+
+    function awgPluginLabel(key) {
+        return {{ {
+            'button': _('awg_plugin_button'),
+            'update': _('awg_plugin_button_update'),
+            'ok': _('awg_plugin_button_ok'),
+            'kernel': _('awg_plugin_kernel_module'),
+            'userspace': _('awg_plugin_userspace'),
+            'kernel_desc': _('awg_plugin_kernel_module_desc'),
+            'userspace_desc': _('awg_plugin_userspace_desc'),
+            'installed': _('awg_plugin_installed'),
+            'available': _('awg_plugin_available'),
+            'whats_new': _('awg_plugin_whats_new'),
+            'update_btn': _('awg_plugin_update'),
+            'running': _('awg_plugin_update_running'),
+            'success': _('awg_plugin_update_success'),
+            'failed': _('awg_plugin_update_failed'),
+            'kept': _('awg_plugin_kept_working'),
+            'confirm': _('awg_plugin_requires_confirmation'),
+            'manual': _('awg_plugin_manual_step'),
+            'no_update': _('awg_plugin_no_update'),
+            'error': _('awg_plugin_check_failed'),
+            'log': _('awg_plugin_log'),
+            'rollback': _('awg_plugin_rollback_failed'),
+            'cancel': _('awg_plugin_cancel'),
+            'cancelling': _('awg_plugin_cancelling'),
+            'cancelled': _('awg_plugin_cancelled'),
+            'step': _('awg_plugin_step'),
+            'unknown': _('awg_plugin_unknown_version')
+        } | tojson }};
+    }
+
+    function setAwgPluginButton(state) {
+        const btn = document.getElementById('awgPluginBtn');
+        const text = document.getElementById('awgPluginBtnText');
+        if (!btn || !text) return;
+        btn.classList.remove('is-update');
+        btn.dataset.state = state;
+        const labels = awgPluginLabel();
+        if (state === 'update') {
+            btn.classList.add('is-update');
+            text.textContent = labels.update;
+        } else if (state === 'ok') {
+            text.textContent = labels.ok;
+        } else {
+            text.textContent = labels.button;
+        }
+    }
+
+    async function loadAwgPluginStatus() {
+        try {
+            awgPluginStatus = await apiCall('/api/servers/{{ server_id }}/awg-plugin/status');
+            const components = Object.values(awgPluginStatus.components || {});
+            setAwgPluginButton(components.some(item => item.update_available) ? 'update' : 'ok');
+        } catch (error) {
+            awgPluginStatus = null;
+            setAwgPluginButton('unknown');
+            const btn = document.getElementById('awgPluginBtn');
+            if (btn) btn.title = error.message;
+        }
+        return awgPluginStatus;
+    }
+
+    function openAwgPluginModal() {
+        openModal('awgPluginModal');
+        renderAwgPluginModal();
+        if (!awgPluginStatus) loadAwgPluginStatus().then(renderAwgPluginModal);
+    }
+
+    function closeAwgPluginModal() {
+        Object.values(awgPluginOps).forEach(op => {
+            if (op.timer) clearTimeout(op.timer);
+            if (op.creep) clearInterval(op.creep);
+        });
+        closeModal('awgPluginModal');
+    }
+
+    function awgPluginElement(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+    }
+
+    function renderAwgPluginModal() {
+        const host = document.getElementById('awgPluginComponents');
+        if (!host) return;
+        host.textContent = '';
+        const labels = awgPluginLabel();
+        if (!awgPluginStatus) {
+            host.appendChild(awgPluginElement('p', 'text-muted', labels.error));
+            return;
+        }
+        const descriptions = {kernel_module: labels.kernel_desc, userspace: labels.userspace_desc};
+        const titles = {kernel_module: labels.kernel, userspace: labels.userspace};
+        Object.entries(awgPluginStatus.components || {}).forEach(([component, info]) => {
+            // A component the server does not use at all (e.g. no userspace
+            // containers) is not offered for install or update.
+            if (info.applicable === false) return;
+            const block = awgPluginElement('div', 'awg-plugin-component');
+            const head = awgPluginElement('div', 'awg-plugin-component-head');
+            head.appendChild(awgPluginElement('strong', '', titles[component] || component));
+            const badge = awgPluginElement('span',
+                'badge ' + (info.update_available ? 'badge-success' : 'badge-info'));
+            badge.id = 'awgPluginBadge-' + component;
+            badge.appendChild(awgPluginElement('span', 'badge-dot'));
+            badge.appendChild(document.createTextNode(
+                ' ' + (info.update_available ? labels.available : labels.no_update)));
+            head.appendChild(badge);
+            block.appendChild(head);
+            block.appendChild(awgPluginElement('div', 'text-muted', descriptions[component] || ''));
+            const versions = awgPluginElement('div', 'awg-plugin-version');
+            versions.id = 'awgPluginVersions-' + component;
+            versions.appendChild(document.createTextNode(
+                labels.installed + ': ' + (info.installed || labels.unknown)));
+            if (info.update_available && info.available) {
+                versions.appendChild(document.createTextNode('  →  ' + labels.available + ': '));
+                versions.appendChild(awgPluginElement('span', 'awg-plugin-updated', info.available));
+            }
+            block.appendChild(versions);
+
+            // "What changed" is a spoiler that loads its content on first open.
+            const changelog = awgPluginElement('details', 'awg-plugin-details');
+            changelog.id = 'awgChangelogBox-' + component;
+            changelog.appendChild(awgPluginElement('summary', '', labels.whats_new));
+            const changelogBody = awgPluginElement('div', 'awg-plugin-log awg-plugin-changelog', '…');
+            changelog.appendChild(changelogBody);
+            changelog.addEventListener('toggle', () => {
+                if (changelog.open && !changelog.dataset.loaded) {
+                    changelog.dataset.loaded = '1';
+                    loadAwgPluginChangelog(component, info.available, changelogBody);
+                }
+            });
+            block.appendChild(changelog);
+
+            const actions = awgPluginElement('div', 'flex gap-sm');
+            actions.style.marginTop = 'var(--space-sm)';
+            if (info.update_available && info.available) {
+                const run = awgPluginElement('button', 'btn btn-primary btn-sm', labels.update_btn);
+                run.type = 'button';
+                run.dataset.component = component;
+                run.id = 'awgPluginUpdate-' + component;
+                run.onclick = () => startAwgPluginUpdate(component, run);
+                actions.appendChild(run);
+            }
+            if (actions.childNodes.length) block.appendChild(actions);
+            const progress = awgPluginElement('div', 'awg-plugin-progress hidden');
+            progress.id = 'awgPluginProgress-' + component;
+            block.appendChild(progress);
+            host.appendChild(block);
+            const running = awgPluginOps[component];
+            if (running && running.opId) renderAwgPluginProgress(component);
+        });
+    }
+
+    async function loadAwgPluginChangelog(component, version, box) {
+        const labels = awgPluginLabel();
+        if (!box || !version) return;
+        box.textContent = '…';
+        try {
+            const data = await apiCall('/api/servers/{{ server_id }}/awg-plugin/changelog?component=' +
+                encodeURIComponent(component) + '&version=' + encodeURIComponent(version));
+            const entries = data.entries || [];
+            box.textContent = entries.length
+                ? entries.map(entry => entry.sha + '  ' + entry.subject).join('\n')
+                : labels.no_update;
+        } catch (error) {
+            box.textContent = error.message;
+        }
+    }
+
+    async function startAwgPluginUpdate(component, button) {
+        const labels = awgPluginLabel();
+        if (!window.confirm(labels.confirm)) return;
+        button.disabled = true;
+        try {
+            const data = await apiCall('/api/servers/{{ server_id }}/awg-plugin/update', 'POST', {
+                component: component,
+                allow_interrupt: true
+            });
+            awgPluginOps[component] = {opId: data.operation_id, offset: 0, timer: null};
+            renderAwgPluginProgress(component);
+            pollAwgPluginUpdate(component);
+        } catch (error) {
+            button.disabled = false;
+            const block = button.closest('.awg-plugin-component');
+            if (block) {
+                const box = awgPluginElement('div', 'awg-plugin-log', error.message);
+                box.style.marginTop = 'var(--space-sm)';
+                block.appendChild(box);
+            }
+        }
+    }
+
+    function renderAwgPluginProgress(component) {
+        const host = document.getElementById('awgPluginProgress-' + component);
+        if (!host) return;
+        host.classList.remove('hidden');
+        host.textContent = '';
+        const labels = awgPluginLabel();
+        const progress = awgPluginElement('div', 'awg-progress');
+        const head = awgPluginElement('div', 'awg-progress-head');
+        head.appendChild(awgPluginElement('span', '', labels.step));
+        const percent = awgPluginElement('span', 'awg-progress-percent', '0%');
+        percent.id = 'awgProgressPercent-' + component;
+        head.appendChild(percent);
+        progress.appendChild(head);
+        const track = awgPluginElement('div', 'awg-progress-track');
+        track.setAttribute('role', 'progressbar');
+        track.setAttribute('aria-valuemin', '0');
+        track.setAttribute('aria-valuemax', '100');
+        track.setAttribute('aria-valuenow', '0');
+        track.id = 'awgProgressTrack-' + component;
+        const fill = awgPluginElement('div', 'awg-progress-fill');
+        fill.id = 'awgProgressFill-' + component;
+        track.appendChild(fill);
+        progress.appendChild(track);
+        host.appendChild(progress);
+        host.appendChild(awgPluginElement('div', 'awg-plugin-stage', labels.running));
+        // The journal is a spoiler: collapsed by default so a long build does
+        // not push the rest of the modal away.
+        const logBox = awgPluginElement('details', 'awg-plugin-details');
+        logBox.id = 'awgPluginLogBox-' + component;
+        logBox.appendChild(awgPluginElement('summary', '', labels.log));
+        const log = awgPluginElement('div', 'awg-plugin-log');
+        log.id = 'awgPluginLog-' + component;
+        log.setAttribute('aria-live', 'polite');
+        logBox.appendChild(log);
+        host.appendChild(logBox);
+        const actions = awgPluginElement('div', 'flex gap-sm');
+        actions.style.marginTop = 'var(--space-sm)';
+        const cancel = awgPluginElement('button', 'btn btn-secondary btn-sm', labels.cancel);
+        cancel.type = 'button';
+        cancel.id = 'awgPluginCancel-' + component;
+        cancel.onclick = () => cancelAwgPluginUpdate(component, cancel);
+        actions.appendChild(cancel);
+        host.appendChild(actions);
+        setAwgProgress(component, 0, 10, 0, true);
+    }
+
+    function setAwgProgress(component, step, total, percent, running) {
+        const op = awgPluginOps[component] || {};
+        awgPluginOps[component] = op;
+        const fill = document.getElementById('awgProgressFill-' + component);
+        const label = document.getElementById('awgProgressPercent-' + component);
+        const track = document.getElementById('awgProgressTrack-' + component);
+        if (!fill || !label || !track) return;
+        op.step = step || op.step || 0;
+        op.total = total || op.total || 10;
+        op.percent = Math.max(op.percent || 0, percent || 0);
+        if (running) {
+            // Do not creep into the next stage's slot: one step is 10%.
+            op.cap = Math.min(99, op.percent + 9);
+            if (!op.creep) {
+                op.creep = setInterval(() => {
+                    const current = awgPluginOps[component];
+                    if (!current || !current.creepRunning || current.display >= current.cap) return;
+                    current.display = Math.min(current.cap, (current.display || 0) + 1);
+                    const bar = document.getElementById('awgProgressFill-' + component);
+                    const text = document.getElementById('awgProgressPercent-' + component);
+                    const rail = document.getElementById('awgProgressTrack-' + component);
+                    if (bar) bar.style.width = current.display + '%';
+                    if (text) text.textContent = current.display + '%';
+                    if (rail) rail.setAttribute('aria-valuenow', String(current.display));
+                }, 900);
+            }
+            op.creepRunning = true;
+            op.display = Math.max(op.display || 0, op.percent);
+        } else {
+            op.creepRunning = false;
+            if (op.creep) { clearInterval(op.creep); op.creep = null; }
+            op.display = op.percent;
+        }
+        if (label) label.textContent = (op.display || 0) + '%';
+        fill.style.width = (op.display || 0) + '%';
+        track.setAttribute('aria-valuenow', String(op.display || 0));
+        const head = track.parentElement && track.parentElement.querySelector('.awg-progress-head span');
+        if (head) head.textContent = labelsStep(op.step, op.total);
+    }
+
+    function labelsStep(step, total) {
+        const template = awgPluginLabel().step;
+        return template.replace('{step}', step || 0).replace('{total}', total || 10);
+    }
+
+    async function cancelAwgPluginUpdate(component, button) {
+        const op = awgPluginOps[component];
+        if (!op) return;
+        button.disabled = true;
+        const log = document.getElementById('awgPluginLog-' + component);
+        try {
+            await apiCall('/api/servers/{{ server_id }}/awg-plugin/update/' +
+                encodeURIComponent(op.opId) + '/cancel', 'POST', {});
+            if (log) log.textContent += awgPluginLabel().cancelling + '\n';
+        } catch (error) {
+            button.disabled = false;
+            if (log) log.textContent += error.message + '\n';
+        }
+    }
+
+    async function pollAwgPluginUpdate(component) {
+        const op = awgPluginOps[component];
+        if (!op) return;
+        const log = document.getElementById('awgPluginLog-' + component);
+        try {
+            const data = await apiCall('/api/servers/{{ server_id }}/awg-plugin/update/' +
+                encodeURIComponent(op.opId) + '?offset=' + op.offset);
+            op.offset = data.next_offset;
+            setAwgProgress(component, data.step, data.total, data.percent, data.state === 'running');
+            (data.lines || []).forEach(line => {
+                if (log) log.textContent += '[' + line.ts + '] ' + line.stage + ': ' + line.text + '\n';
+                if (log) log.scrollTop = log.scrollHeight;
+            });
+            if (data.state === 'running') {
+                op.timer = setTimeout(() => pollAwgPluginUpdate(component), 1000);
+                return;
+            }
+            const labels = awgPluginLabel();
+            const stage = document.querySelector('#awgPluginProgress-' + component + ' .awg-plugin-stage');
+            if (stage) {
+                if (data.state === 'success') {
+                    stage.textContent = labels.success + ' — ' + (data.result && data.result.installed || '');
+                    stage.className = 'awg-plugin-stage awg-plugin-updated';
+                } else if (data.state === 'manual_step_required') {
+                    stage.textContent = labels.manual;
+                } else if (data.state === 'cancelled') {
+                    stage.textContent = labels.cancelled;
+                } else {
+                    const code = data.error && data.error.code;
+                    stage.textContent = labels.failed + ': ' +
+                        (code === 'rollback_failed' ? labels.rollback : (data.error && data.error.message || ''));
+                    stage.style.color = 'var(--danger)';
+                }
+            }
+            if (data.state === 'success' && data.result) {
+                const versions = document.getElementById('awgPluginVersions-' + component);
+                if (versions) versions.textContent = labels.installed + ': ' + (data.result.installed || '');
+                const badge = document.getElementById('awgPluginBadge-' + component);
+                if (badge) {
+                    badge.className = 'badge badge-info';
+                    badge.textContent = labels.no_update;
+                }
+                const button = document.getElementById('awgPluginUpdate-' + component);
+                if (button) button.remove();
+            }
+            // Any terminal state must leave the modal usable: a disabled
+            // "Update" button or a lingering "Cancel" looks like a hang.
+            const updateButton = document.getElementById('awgPluginUpdate-' + component);
+            if (updateButton) updateButton.disabled = false;
+            const cancelButton = document.getElementById('awgPluginCancel-' + component);
+            if (cancelButton) cancelButton.remove();
+            if (data.state === 'success') {
+                setAwgProgress(component, 10, 10, 100, false);
+            }
+            if (data.state === 'failed' || data.state === 'cancelled') {
+                // Show the reason without an extra click.
+                const logBox = document.getElementById('awgPluginLogBox-' + component);
+                if (logBox) logBox.open = true;
+            }
+            if (data.state === 'success' || data.state === 'manual_step_required') {
+                await loadAwgPluginStatus();
+            }
+            delete awgPluginOps[component];
+        } catch (error) {
+            if (log) log.textContent += error.message + '\n';
+            op.timer = setTimeout(() => pollAwgPluginUpdate(component), 3000);
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', loadAwgPluginStatus);
 </script>
 {% endif %}
 <a href="/" class="back-link page-back-link">{{ _('back_to_servers') }}</a>
@@ -209,6 +692,17 @@
         </div>
         <div class="page-header__actions">
             <div class="flex gap-sm items-center" id="serverStats" style="display:none;"></div>
+            {% if current_user and current_user.role == 'admin' %}
+            <button class="btn btn-sm ssh-trust-btn" type="button" id="sshTrustBtn" onclick="openSSHTrustModal()">
+                <span class="ssh-trust-dot" id="sshTrustDot"></span>
+                <span id="sshTrustBtnText">{{ _('ssh_trust_button') }}</span>
+            </button>
+            <button class="btn btn-sm awg-plugin-btn" type="button" id="awgPluginBtn" onclick="openAwgPluginModal()"
+                    data-state="unknown">
+                <span class="awg-plugin-dot" id="awgPluginDot"></span>
+                <span id="awgPluginBtnText">{{ _('awg_plugin_button') }}</span>
+            </button>
+            {% endif %}
             <button class="btn btn-secondary btn-sm" onclick="checkServer()" id="checkBtn">
                 <span id="checkBtnText">{{ _('server_check') }}</span>
                 <div class="spinner hidden" id="checkSpinner"></div>
@@ -285,7 +779,8 @@
     <div class="card card-hover protocol-card protocol-awg" id="proto-awg2">
         <div class="protocol-card-head">
             <div class="protocol-icon"><img src="/static/img/amnezia.svg" alt="AmneziaWG"></div>
-            <div class="protocol-name">{{ 'AmneziaWG 3 (amnezia-awg2)' if ((server.get('protocols') or {}).get('awg2') or {}).get('header_protection') else 'AmneziaWG 2.0' }}</div>
+            {% set awg2_info = (server.get('protocols') or {}).get('awg2') or {} %}
+            <div class="protocol-name">{{ protocol_display_name('awg2', awg2_info.get('header_protection'), awg2_info.get('protocol_version')) }}</div>
         </div>
         <div class="flex gap-sm protocol-ctrl" id="awg2-ctrl" style="display:none!important;"></div>
         <div class="protocol-desc">
@@ -543,6 +1038,37 @@
     </div>
 
 
+    <!-- Smart Route Card -->
+    <div class="card card-hover protocol-card protocol-smartroute" id="proto-smartroute">
+        <div class="protocol-card-head">
+            <div class="protocol-icon">🧭</div>
+            <div class="protocol-name">Smart Route</div>
+        </div>
+        <div class="protocol-desc">
+            {{ _('smartroute_desc') }}
+        </div>
+        <div class="protocol-status" id="smartroute-status">
+            <span class="badge badge-warn"><span class="badge-dot"></span> {{ _('not_checked') }}</span>
+        </div>
+        <div id="smartroute-info" class="hidden">
+            <div class="protocol-info" id="smartroute-info-grid"></div>
+        </div>
+        <div class="flex gap-sm" id="smartroute-actions">
+            <button class="btn btn-secondary btn-sm" onclick="openSmartRouteReadme()" id="smartroute-readme-btn"
+                style="flex:1">
+                {{ _('smartroute_ack_readme') }}
+            </button>
+            <button class="btn btn-secondary btn-sm" onclick="openSmartRouteModal()" id="smartroute-settings-btn"
+                style="flex:1">
+                {{ _('smartroute_card_settings') }}
+            </button>
+            <button class="btn btn-primary btn-sm" onclick="toggleSmartRoute(false)" id="smartroute-toggle-btn"
+                style="flex:1">
+                {{ _('smartroute_card_disable') }}
+            </button>
+        </div>
+    </div>
+
     <!-- RKN Block Card (host-level app, C24Be lists) -->
     <div class="card card-hover protocol-card protocol-rknblock" id="proto-rknblock">
         <div class="protocol-card-head">
@@ -565,7 +1091,7 @@
             </button>
         </div>
         <div id="rknblock-installed-actions" style="display:none;">
-            <button class="btn btn-secondary btn-sm" onclick="toggleRknBlockApp(false)" id="rknblock-toggle-btn"
+            <button class="btn btn-secondary btn-sm" id="rknblock-toggle-btn"
                 style="flex:1">
                 {{ _('rknblock_stop') }}
             </button>
@@ -576,6 +1102,10 @@
             <button class="btn btn-secondary btn-sm" onclick="openRknOptionsModal()" id="rknblock-options-btn"
                 style="flex:1">
                 {{ _('rknblock_options') }}
+            </button>
+            <button class="btn btn-primary btn-sm" onclick="repairRknBoot()" id="rknblock-repair-btn"
+                style="flex:1; display:none;" title="{{ _('rknblock_boot_warning') }}">
+                {{ _('rknblock_repair_boot') }}
             </button>
             <button class="btn btn-danger btn-sm" onclick="uninstallRknBlock()" id="rknblock-uninstall-btn"
                 style="flex:1">
@@ -800,7 +1330,11 @@
             </div>
             <div class="form-group">
                 <label class="form-label">{{ _('public_endpoint_port') }}</label>
-                <input type="text" class="form-input" id="publicEndpointPort" maxlength="5" inputmode="numeric" placeholder="{{ _('public_endpoint_port_placeholder') }}">
+                <div style="display:flex; gap: var(--space-sm); align-items:center;">
+                    <input type="text" class="form-input" id="publicEndpointPort" maxlength="5" inputmode="numeric" placeholder="{{ _('public_endpoint_port_placeholder') }}" style="flex:1;">
+                    <button class="btn btn-secondary" id="publicEndpointCheckBtn" onclick="checkPublicEndpointPort()">{{ _('public_endpoint_check') }}</button>
+                </div>
+                <div class="text-sm" id="publicEndpointPortResult" style="margin-top: var(--space-xs);"></div>
             </div>
             <div class="text-muted text-sm">{{ _('public_endpoint_hint') }}</div>
         </div>
@@ -1125,7 +1659,7 @@
 
 <!-- ===== Exit Node: link an AWG instance ===== -->
 <div class="modal-backdrop" id="exitLinkModal">
-    <div class="modal" style="max-width:560px;">
+    <div class="modal" style="max-width:640px;">
         <div class="modal-header">
             <h2 class="modal-title" id="exitLinkTitle">{{ _('exit_link_title') }}</h2>
             <button class="modal-close" onclick="closeModal('exitLinkModal')">×</button>
@@ -1145,6 +1679,58 @@
             </label>
             <div class="form-hint">{{ _('exit_dns_via_exit_hint') }}</div>
         </div>
+        <div class="form-group hidden" id="smartRouteGroup">
+            <label class="form-label" style="display:flex; align-items:center; gap:var(--space-sm);">
+                <input type="checkbox" id="smartRouteToggle" onchange="onSmartRouteToggleChange(this.checked)"> {{ _('smartroute_toggle') }}
+            </label>
+            <div class="form-hint" id="smartRouteHint">{{ _('smartroute_toggle_hint') }}</div>
+            <div id="smartRouteCounters" style="margin-top:var(--space-sm);"></div>
+        </div>
+        <div class="form-group hidden" id="exitFailoverGroup" style="border-top:1px solid var(--border, rgba(127,127,127,.25)); padding-top:var(--space-md);">
+            <label class="form-label" style="display:flex; align-items:center; gap:var(--space-sm);">
+                <input type="checkbox" id="exitFailoverEnabled"> {{ _('exit_failover_enable') }}
+            </label>
+            <div class="form-hint">{{ _('exit_failover_hint') }}</div>
+            <div id="exitFailoverHealth" style="margin:var(--space-sm) 0;"></div>
+            <label class="form-label">{{ _('exit_failover_backups') }}</label>
+            <div id="exitFailoverBackups"></div>
+            <div style="display:flex; gap:var(--space-sm); margin-top:var(--space-sm);">
+                <select class="form-input" id="exitFailoverAddSelect"></select>
+                <button type="button" class="btn btn-secondary" onclick="addExitFailoverBackup()">{{ _('exit_failover_add') }}</button>
+            </div>
+            <div class="form-hint">{{ _('exit_failover_backups_hint') }}</div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:var(--space-sm); margin-top:var(--space-md);">
+                <div>
+                    <label class="form-label">{{ _('exit_failover_interval') }}</label>
+                    <input class="form-input" type="number" id="exitFailoverInterval" min="10" max="3600" value="45">
+                </div>
+                <div>
+                    <label class="form-label">{{ _('exit_failover_threshold') }}</label>
+                    <input class="form-input" type="number" id="exitFailoverThreshold" min="1" max="20" value="3">
+                </div>
+                <div>
+                    <label class="form-label">{{ _('exit_failover_failback_stable') }}</label>
+                    <input class="form-input" type="number" id="exitFailoverFailbackStable" min="30" max="86400" value="180">
+                </div>
+                <div>
+                    <label class="form-label">{{ _('exit_failover_handshake_age') }}</label>
+                    <input class="form-input" type="number" id="exitFailoverHandshakeAge" min="60" max="900" value="240">
+                </div>
+            </div>
+            <label class="form-label" style="display:flex; align-items:center; gap:var(--space-sm); margin-top:var(--space-sm);">
+                <input type="checkbox" id="exitFailoverAutoFailback" checked> {{ _('exit_failover_auto_failback') }}
+            </label>
+            <label class="form-label" style="display:flex; align-items:center; gap:var(--space-sm);">
+                <input type="checkbox" id="exitFailoverProbeEgress" checked> {{ _('exit_failover_probe_egress') }}
+            </label>
+            <div class="form-hint">{{ _('exit_failover_probe_hint') }}</div>
+            <div style="display:flex; gap:var(--space-sm); margin-top:var(--space-sm);">
+                <button type="button" class="btn btn-secondary" onclick="saveExitFailover()">{{ _('exit_failover_save') }}</button>
+                <button type="button" class="btn btn-secondary" onclick="runExitFailoverCheck()">{{ _('exit_failover_check_now') }}</button>
+            </div>
+            <div class="form-label" style="margin-top:var(--space-md);">{{ _('exit_failover_events') }}</div>
+            <div id="exitFailoverEvents" class="form-hint"></div>
+        </div>
         <div class="modal-footer">
             <button class="btn btn-secondary" onclick="closeModal('exitLinkModal')">{{ _('cancel') }}</button>
             <button class="btn btn-secondary hidden" onclick="checkExitEgress()" id="exitEgressBtn">{{ _('exit_egress_check') }}</button>
@@ -1154,6 +1740,91 @@
                 <span id="exitLinkBtnText">{{ _('exit_link_btn') }}</span>
                 <div class="spinner hidden" id="exitLinkSpinner"></div>
             </button>
+        </div>
+    </div>
+</div>
+
+<!-- ===== Smart Route Modal ===== -->
+<div class="modal-backdrop" id="smartRouteAckModal">
+    <div class="modal" style="max-width:640px;">
+        <div class="modal-header">
+            <h2 class="modal-title">{{ _('smartroute_ack_title') }}</h2>
+            <button class="modal-close" onclick="closeSmartRouteAck()">×</button>
+        </div>
+        <div style="overflow-y:auto; max-height:60vh; padding-right:var(--space-sm); text-align:left; line-height:1.55; font-size:0.95rem;">
+            <p><b>{{ _('smartroute_doc_how_title') }}</b> {{ _('smartroute_doc_how') }}</p>
+            <p><b>{{ _('smartroute_doc_why_title') }}</b> {{ _('smartroute_doc_why') }}</p>
+            <p><b>{{ _('smartroute_doc_risk_title') }}</b></p>
+            <ul style="margin:0 0 0.5em 1.2em; padding:0;">
+                <li>{{ _('smartroute_doc_risk_1') }}</li>
+                <li>{{ _('smartroute_doc_risk_2') }}</li>
+                <li>{{ _('smartroute_doc_risk_3') }}</li>
+                <li>{{ _('smartroute_doc_risk_4') }}</li>
+                <li>{{ _('smartroute_doc_risk_5') }}</li>
+                <li>{{ _('smartroute_doc_risk_6') }}</li>
+            </ul>
+            <p><b>{{ _('smartroute_doc_security_title') }}</b> {{ _('smartroute_doc_security_intro') }}</p>
+            <ul style="margin:0 0 0.5em 1.2em; padding:0;">
+                <li>{{ _('smartroute_doc_security_1') }}</li>
+                <li>{{ _('smartroute_doc_security_2') }}</li>
+                <li>{{ _('smartroute_doc_security_3') }}</li>
+                <li>{{ _('smartroute_doc_security_4') }}</li>
+            </ul>
+            <p><b>{{ _('smartroute_doc_fit_title') }}</b> {{ _('smartroute_doc_fit_ok') }}</p>
+            <p>{{ _('smartroute_doc_fit_no') }}</p>
+            <p><b>{{ _('smartroute_doc_fail_title') }}</b> {{ _('smartroute_doc_fail') }}</p>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary" onclick="closeSmartRouteAck()" id="smartRouteAckCloseBtn">{{ _('smartroute_ack_close') }}</button>
+            <button class="btn btn-primary" onclick="acceptSmartRouteAck()" id="smartRouteAckAcceptBtn">{{ _('smartroute_ack_accept') }}</button>
+        </div>
+    </div>
+</div>
+
+
+<div class="modal-backdrop" id="smartRouteModal">
+    <div class="modal" style="max-width:560px;">
+        <div class="modal-header">
+            <h2 class="modal-title">{{ _('smartroute_title') }}</h2>
+            <button class="modal-close" onclick="closeModal('smartRouteModal')">×</button>
+        </div>
+        <div class="form-hint" style="margin-bottom:var(--space-md);">{{ _('smartroute_desc') }}</div>
+        <div id="smartRouteState" style="margin-bottom:var(--space-md);"></div>
+        <div class="form-group hidden" id="smartRouteLists">
+            <div class="form-hint" id="smartRouteListsInfo"></div>
+            <div class="form-hint" id="smartRouteListsError" style="color:var(--danger, #f87171);"></div>
+        </div>
+        <div class="form-group hidden" id="smartRouteOwnGroup">
+            <label class="form-label">{{ _('smartroute_own_subnets') }}</label>
+            <textarea class="form-input" id="smartRouteOwnSubnets" rows="3"
+                      placeholder="192.168.0.0/16"></textarea>
+            <div class="form-hint">{{ _('smartroute_own_subnets_hint') }}</div>
+        </div>
+        <div class="form-group hidden" id="smartRouteDnsGroup">
+            <label class="form-label" style="display:flex; align-items:center; gap:var(--space-sm);">
+                <input type="checkbox" id="smartRouteDnsViaExit" onchange="saveSmartRouteDns(this.checked)"> {{ _('smartroute_dns_via_exit') }}
+            </label>
+            <div class="form-hint">{{ _('smartroute_dns_hint') }}</div>
+        </div>
+        <div class="form-group hidden" id="smartRouteDnsServersGroup">
+            <label class="form-label" style="margin-bottom:2px;">{{ _('smartroute_direct_dns') }}</label>
+            <input class="form-input" id="smartroute-direct-dns" placeholder="77.88.8.8" style="padding:6px 10px;">
+            <label class="form-label" style="margin:var(--space-xs) 0 2px;">{{ _('smartroute_exit_dns') }}</label>
+            <input class="form-input" id="smartroute-exit-dns" placeholder="1.1.1.1" style="padding:6px 10px;">
+            <div class="form-hint" style="margin-top:var(--space-xs);">{{ _('smartroute_dns_pair_hint') }}</div>
+            <button class="btn btn-secondary btn-sm" onclick="saveSmartRouteDnsServers()"
+                id="smartroute-dns-save-btn" style="margin-top:var(--space-xs);">{{ _('save') }}</button>
+        </div>
+        <div class="form-group hidden" id="smartRouteSplitsGroup">
+            <label class="form-label">{{ _('smartroute_split_instances') }}</label>
+            <div class="form-hint" id="smartRouteSplits"></div>
+        </div>
+        <div class="modal-footer">
+            <button class="btn btn-secondary hidden" onclick="updateSmartRouteLists()" id="smartRouteUpdateBtn">{{ _('smartroute_update_now') }}</button>
+            <button class="btn btn-danger hidden" onclick="uninstallSmartRoute()" id="smartRouteUninstallBtn">{{ _('smartroute_uninstall') }}</button>
+            <button class="btn btn-primary hidden" onclick="installSmartRoute()" id="smartRouteInstallBtn">{{ _('smartroute_install') }}</button>
+            <button class="btn btn-secondary" onclick="closeModal('smartRouteModal')">{{ _('cancel') }}</button>
+            <button class="btn btn-primary hidden" onclick="saveSmartRouteOwnSubnets()" id="smartRouteOwnSaveBtn">{{ _('save') }}</button>
         </div>
     </div>
 </div>
@@ -1462,12 +2133,9 @@
         {{ proto|tojson }}: {{ info.get('custom_name')|tojson }},
         {%- endfor %}
     };
-    // AWG 3.x installed by the official Amnezia client lives in amnezia-awg2.
-    const AWG3_IN_AWG2 = {
-        {%- for proto, info in (server.get('protocols') or {}).items() if info.get('header_protection') %}
-        {{ proto|tojson }}: true,
-        {%- endfor %}
-    };
+    // Labels come from the shared Python helper; never infer versions in JS.
+    const PROTOCOL_LABELS = {{ server_protocol_names(server) | tojson }};
+    const DEFAULT_PROTOCOL_LABELS = {{ default_protocol_labels | tojson }};
     // Per-instance public address. Absent = the instance is reached at the
     // server's own address and its listen port.
     const PUBLIC_ENDPOINTS = {
@@ -1487,6 +2155,7 @@
         { proto: 'adguard', category: 'services', icon: '🛡️', title: 'AdGuard Home', descKey: 'adguard_desc' },
         { proto: 'socks5', category: 'services', icon: '🧦', title: 'SOCKS5 Proxy', descKey: 'socks5_desc' },
         { proto: 'exit', category: 'services', icon: '🚪', title: 'Exit Node', descKey: 'exit_desc', badge: 'NEW' },
+        { proto: 'smartroute', category: 'services', icon: '🧭', title: 'Smart Route', descKey: 'smartroute_desc', badge: 'NEW' },
         { proto: 'rknblock', category: 'services', icon: '🌈', title: 'RKN Block (C24Be)', descKey: 'rknblock_desc' },
         { proto: 'nginx', category: 'web_servers', icon: '🌐', title: 'NGINX', descKey: 'nginx_desc' },
     ];
@@ -1506,8 +2175,12 @@
     let installedAppsLoading = true;
     let currentSocks5Proto = 'socks5';
     let currentAwgProto = 'awg2';
+    // Smart Route app state (GET /api/servers/{id}/smartroute/status); null = not loaded.
+    let smartRouteStatus = null;
     // RKN Block app state (GET /api/servers/{id}/rkn_scans); null = not loaded.
-    let rknBlockStatus = null;
+    let rknBlockStatus = {{ server.get('rknblock') | tojson }};
+    if (rknBlockStatus) rknBlockStatus = {...rknBlockStatus, available: false, agent_state: 'unknown', running: false, healthy: false};
+    let rknBlockLoadId = 0, rknBlockBusy = false;
 
     const AWG_PROTOCOLS = ['awg', 'awg2', 'awg3', 'awg_legacy'];
     // Protocols that hand out a client config or link, and therefore have an
@@ -1758,17 +2431,23 @@
                     <div class="marketplace-category-title"><span>${cat.icon}</span> ${_(cat.titleKey)}</div>
                     <div class="marketplace-grid">
                         ${apps.map(app => {
+                            const isSmart = app.proto === 'smartroute';
                             const isRkn = app.proto === 'rknblock';
-                            const installed = isRkn ? !!(rknBlockStatus && rknBlockStatus.installed)
-                                : baseInstalled(app.proto);
+                            const rknUnknown = isRkn && (!rknBlockStatus || rknBlockStatus.available === false);
+                            const isHostApp = isSmart || isRkn;
+                            const installed = isSmart ? !!(smartRouteStatus && smartRouteStatus.installed)
+                                : (isRkn ? !!(rknBlockStatus && rknBlockStatus.installed)
+                                    : baseInstalled(app.proto));
                             const canInstallAnother = installed && isMultiInstanceBase(app.proto);
-                            const action = isRkn
-                                ? (installed ? 'disabled' : `onclick="closeModal('marketplaceModal'); installRknBlock()"`)
-                                : (installed && !canInstallAnother ? 'disabled' : `onclick="installFromMarketplace('${app.proto}', ${canInstallAnother ? 'true' : 'false'})"`);
-                            const statusBadge = isRkn
+                            const action = isSmart
+                                ? `onclick="openSmartRouteModal()"`
+                                : (isRkn
+                                    ? (installed || rknUnknown ? 'disabled' : `onclick="closeModal('marketplaceModal'); installRknBlock()"`)
+                                    : (installed && !canInstallAnother ? 'disabled' : `onclick="installFromMarketplace('${app.proto}', ${canInstallAnother ? 'true' : 'false'})"`));
+                            const statusBadge = isHostApp
                                 ? (installed
                                     ? `<span class="badge badge-success"><span class="badge-dot"></span> ${_('installed')}</span>`
-                                    : `<span class="badge badge-warn"><span class="badge-dot"></span> ${_('not_installed')}</span>`)
+                                    : `<span class="badge badge-warn"><span class="badge-dot"></span> ${_(rknUnknown ? 'rknblock_state_unreachable' : 'not_installed')}</span>`)
                                 : marketplaceAppStatus(app.proto);
                             return `
                                 <div class="marketplace-app-card">
@@ -1777,13 +2456,13 @@
                                             <div class="protocol-icon" style="width:38px;height:38px;font-size:1.2rem;">${app.icon}</div>
                                             <div>
                                                 <div class="marketplace-app-title">${app.title} ${app.badge ? `<span class="badge badge-info" style="font-size:0.65rem;">${app.badge}</span>` : ''}</div>
-                                                ${marketplaceAppStatus(app.proto)}
+                                                ${statusBadge}
                                             </div>
                                         </div>
                                     </div>
                                     <div class="marketplace-app-desc">${_(app.descKey)}</div>
-                                    <button class="btn ${installed && !canInstallAnother ? 'btn-secondary' : 'btn-primary'} btn-sm" ${installed && !canInstallAnother ? 'disabled' : `onclick="installFromMarketplace('${app.proto}', ${canInstallAnother ? 'true' : 'false'})"`}>
-                                        ${canInstallAnother ? _('install_another') : (installed ? _('installed') : _('install'))}
+                                    <button class="btn ${installed && !canInstallAnother ? 'btn-secondary' : 'btn-primary'} btn-sm" ${action}>
+                                        ${isSmart ? _('smartroute_open') : (canInstallAnother ? _('install_another') : (installed ? _('installed') : _('install')))}
                                     </button>
                                 </div>
                             `;
@@ -1838,6 +2517,9 @@
             // keep a deleted base card on screen as "not installed / install"
             // — a phantom instance right after uninstall. Extra instances
             // render their own dynamic cards (ensureProtocolCard) below.
+            // Smart Route is host-level (no container status): its card is
+            // driven by smartRouteStatus further below.
+            if (app.proto === 'smartroute') return;
             // RKN Block is host-level (no container status): its card is
             // driven by rknBlockStatus further below.
             if (app.proto === 'rknblock') return;
@@ -1847,6 +2529,17 @@
                 card.classList.toggle('installed-app-visible', installed);
             }
         });
+
+        // Smart Route card: host-level app, installed-state comes from the
+        // smartroute status endpoint rather than the protocol check.
+        const srInstalled = !!(smartRouteStatus && smartRouteStatus.installed);
+        const srCard = document.getElementById('proto-smartroute');
+        if (srCard) {
+            srCard.classList.toggle('installed-app-hidden', !srInstalled);
+            srCard.classList.toggle('installed-app-visible', srInstalled);
+        }
+        if (srInstalled) installedCount++;
+        renderSmartRouteCard();
 
         // RKN Block card: host-level app, installed-state comes from the
         // rkn_scans endpoint (server['rknblock']) rather than protocol check.
@@ -1899,22 +2592,8 @@
         if (CUSTOM_PROTO_NAMES[proto]) return CUSTOM_PROTO_NAMES[proto];
         const base = protoBase(proto);
         const idx = protoInstance(proto);
-        let title;
-        switch (base) {
-            case 'awg': title = 'AmneziaWG'; break;
-            case 'awg2': title = AWG3_IN_AWG2[proto] ? 'AmneziaWG 3 (amnezia-awg2)' : 'AmneziaWG 2.0'; break;
-            case 'awg3': title = 'AmneziaWG 3.1'; break;
-            case 'awg_legacy': title = 'AmneziaWG Legacy'; break;
-            case 'xray': title = 'Xray'; break;
-            case 'telemt': title = 'Telemt'; break;
-            case 'wireguard': title = 'WireGuard'; break;
-            case 'dns': title = 'AmneziaDNS'; break;
-            case 'socks5': title = 'SOCKS5 Proxy'; break;
-            case 'adguard': title = 'AdGuard Home'; break;
-            case 'nginx': title = 'NGINX'; break;
-            case 'exit': title = 'Exit Node'; break;
-            default: title = proto;
-        }
+        if (PROTOCOL_LABELS[proto]) return PROTOCOL_LABELS[proto];
+        const title = DEFAULT_PROTOCOL_LABELS[base] || base;
         return idx > 1 ? `${title} #${idx}` : title;
     }
 
@@ -1938,11 +2617,13 @@
             const stats = await apiCall(`/api/servers/${SERVER_ID}/stats`, 'POST');
             const el = document.getElementById('serverStats');
             el.style.display = '';
+            const failed = stats.errors || {};
+            const percent = (field, value) => field in failed ? '—' : `${value || 0}%`;
             el.innerHTML = `
-                <span class="stat-pill" title="CPU">⚡ ${stats.cpu || 0}%</span>
-                <span class="stat-pill" title="RAM: ${formatBytes(stats.ram_used)} / ${formatBytes(stats.ram_total)}">🧠 ${stats.ram_percent || 0}%</span>
-                <span class="stat-pill" title="Disk: ${formatBytes(stats.disk_used)} / ${formatBytes(stats.disk_total)}">💾 ${stats.disk_percent || 0}%</span>
-                <span class="stat-pill" title="Network">🌐 ↓${formatBytes(stats.net_rx)} ↑${formatBytes(stats.net_tx)}</span>
+                <span class="stat-pill" title="CPU">⚡ ${percent('cpu', stats.cpu)}</span>
+                <span class="stat-pill" title="RAM: ${formatBytes(stats.ram_used)} / ${formatBytes(stats.ram_total)}">🧠 ${percent('ram', stats.ram_percent)}</span>
+                <span class="stat-pill" title="Disk: ${formatBytes(stats.disk_used)} / ${formatBytes(stats.disk_total)}">💾 ${percent('disk', stats.disk_percent)}</span>
+                <span class="stat-pill" title="Network">🌐 ${'network' in failed ? '—' : `↓${formatBytes(stats.net_rx)} ↑${formatBytes(stats.net_tx)}`}</span>
             `;
             const ipv6 = Array.isArray(stats.ipv6) ? stats.ipv6 : [];
             const ipv6El = document.getElementById('serverIpv6');
@@ -1959,6 +2640,7 @@
 
     // ========== Server Check ==========
     async function checkServer() {
+        loadRknBlock();
         setInstalledAppsLoading(true);
         const btn = document.getElementById('checkBtn');
         const text = document.getElementById('checkBtnText');
@@ -1966,6 +2648,11 @@
         btn.disabled = true;
         text.textContent = _('server_checking');
         spinner.classList.remove('hidden');
+        // Smart Route is host-level: its status is a separate probe, not part
+        // of the /check payload. Start it in parallel with the check and
+        // settle it before updateStatusCounts() reveals the grid, otherwise
+        // the card pops in one round-trip after every other badge.
+        const smartRouteProbe = loadSmartRouteStatus().catch(() => null);
         try {
             const data = await apiCall(`/api/servers/${SERVER_ID}/check`, 'POST');
             const statusDiv = document.getElementById('serverStatus');
@@ -2014,6 +2701,10 @@
                     loadConnections();
                 }
             }
+            // Settle the parallel probe before the grid is revealed, so the
+            // Smart Route card is painted with its final badge together with
+            // the protocol cards instead of appearing later.
+            smartRouteStatus = await smartRouteProbe;
             updateStatusCounts(data.protocols || {});
             showToast(_('server_check_complete'), 'success');
         } catch (err) {
@@ -2023,6 +2714,9 @@
             statusDiv.classList.remove('hidden');
             badges.innerHTML = `<span class="badge badge-danger"><span class="badge-dot"></span> ${_('server_connection_error')}</span>`;
         } finally {
+            // Do not await the probe here: on the error path /check may have
+            // thrown before the settle above, and a slow probe must not keep
+            // the spinner and the retry button blocked.
             setInstalledAppsLoading(false);
             applyInstalledAppsVisibility();
             btn.disabled = false;
@@ -2206,14 +2900,15 @@
     function updateProtocolCard(proto, info) {
         ensureProtocolCard(proto);
         const protoKey = protoDomKey(proto);
-        if (protoBase(proto) === 'awg2' && 'header_protection' in info) {
-            if (info.header_protection) AWG3_IN_AWG2[proto] = true; else delete AWG3_IN_AWG2[proto];
-            const nameEl = document.querySelector(`#proto-${protoKey} .protocol-name`);
-            if (nameEl && !CUSTOM_PROTO_NAMES[proto]) {
-                const pencil = nameEl.querySelector('.proto-rename');
-                nameEl.textContent = getProtoTitle(proto);
-                if (pencil) nameEl.appendChild(pencil);
-            }
+        // Replace on every response, including downgrade/partial results.
+        // A missing label must not resurrect an old 3.1 label from this page.
+        delete PROTOCOL_LABELS[proto];
+        if (info.display_name) PROTOCOL_LABELS[proto] = info.display_name;
+        const cardNameEl = document.querySelector(`#proto-${protoKey} .protocol-name`);
+        if (cardNameEl && !CUSTOM_PROTO_NAMES[proto]) {
+            const pencil = cardNameEl.querySelector('.proto-rename');
+            cardNameEl.textContent = getProtoTitle(proto);
+            if (pencil) cardNameEl.appendChild(pencil);
         }
         const statusEl = document.getElementById(`${protoKey}-status`);
         const infoEl = document.getElementById(`${protoKey}-info`);
@@ -2242,7 +2937,16 @@
                     grid += `<div class="protocol-info-item"><span class="protocol-info-label">${_('connections')}</span><span class="protocol-info-value">${info.clients_count}</span></div>`;
                 }
                 if (!isService && info.exit_link) {
-                    grid += `<div class="protocol-info-item"><span class="protocol-info-label">${_('exit_link_via')}</span><span class="protocol-info-value">${escapeHtml(info.exit_link.exit_name || '')} ${exitStatusBadge(info.exit_link_status, info.exit_link)}</span></div>`;
+                    let via = escapeHtml(info.exit_link.exit_name || '');
+                    if (info.exit_failover && info.exit_failover.enabled) {
+                        const activeName = (info.exit_failover.active && info.exit_failover.active.name) || info.exit_link.exit_name || '';
+                        const primaryName = (info.exit_failover.primary && info.exit_failover.primary.name) || '';
+                        via = escapeHtml(activeName);
+                        if (primaryName && primaryName !== activeName) {
+                            via += ` · ${_('exit_failover_backup_of').replace('{name}', escapeHtml(primaryName))}`;
+                        }
+                    }
+                    grid += `<div class="protocol-info-item protocol-info-item-exit"><span class="protocol-info-label">${_('exit_link_via')}</span><span class="protocol-info-value">${via}</span>${exitStatusBadge(info.exit_link_status, info.exit_link)}</div>`;
                 }
                 infoGrid.innerHTML = grid;
             }
@@ -2413,7 +3117,7 @@
         const name = getProtoTitle(proto);
         try {
             showToast(_('loading'), 'info');
-            const res = await apiCall(`/api/servers/${SERVER_ID}/server_config`, 'POST', { protocol: proto });
+            const res = await apiCall(`/api/servers/${SERVER_ID}/server_config?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST', { protocol: proto });
             document.getElementById('serverConfigModalTitle').textContent = `${_('server_config')} — ${name}`;
             document.getElementById('serverConfigProto').value = proto;
             setEditorValue('serverConfigText', res.config || '', { mode: editorModeFor('server', proto) });
@@ -2515,10 +3219,28 @@
 
     // ---------- public endpoint of an instance ----------
     let publicEndpointTarget = null;
+    let publicEndpointPortVerified = false;
+    let publicEndpointSavedPort = '';
 
     function publicEndpointLabel(ep) {
         if (!ep) return '';
         return ep.port ? `${ep.host || SERVER_HOST}:${ep.port}` : (ep.host || '');
+    }
+
+    function resetPublicEndpointPortCheck() {
+        publicEndpointPortVerified = false;
+        const res = document.getElementById('publicEndpointPortResult');
+        res.textContent = '';
+        res.className = 'text-sm';
+        res.style.color = '';
+    }
+
+    function updatePublicEndpointSaveState() {
+        const port = document.getElementById('publicEndpointPort').value.trim();
+        const btn = document.getElementById('publicEndpointSaveBtn');
+        // Empty port means "the instance's own port" -- nothing to check.
+        // An unchanged value keeps the previous verdict.
+        btn.disabled = !!port && port !== publicEndpointSavedPort && !publicEndpointPortVerified;
     }
 
     function openPublicEndpointModal(proto) {
@@ -2528,7 +3250,69 @@
         document.getElementById('publicEndpointPort').value = ep.port || '';
         document.getElementById('publicEndpointHint').textContent =
             _('public_endpoint_for').replace('{}', getProtoTitle(proto));
+        publicEndpointSavedPort = ep.port || '';
+        resetPublicEndpointPortCheck();
+        updatePublicEndpointSaveState();
         openModal('publicEndpointModal');
+    }
+
+    document.addEventListener('input', (e) => {
+        if (e.target && e.target.id === 'publicEndpointPort') {
+            resetPublicEndpointPortCheck();
+            updatePublicEndpointSaveState();
+        }
+    });
+
+    async function checkPublicEndpointPort() {
+        const port = document.getElementById('publicEndpointPort').value.trim();
+        const btn = document.getElementById('publicEndpointCheckBtn');
+        const res = document.getElementById('publicEndpointPortResult');
+        if (!/^[0-9]+$/.test(port)) {
+            res.className = 'text-sm';
+            res.style.color = 'var(--error, #dc2626)';
+            res.textContent = _('public_endpoint_port_invalid');
+            publicEndpointPortVerified = false;
+            updatePublicEndpointSaveState();
+            return;
+        }
+        btn.disabled = true;
+        res.className = 'text-sm';
+        res.style.color = '';
+        res.textContent = _('public_endpoint_checking') + '…';
+        try {
+            const data = await apiCall(`/api/servers/${SERVER_ID}/protocol/port-check?port=${encodeURIComponent(port)}`);
+            const describe = (l) =>
+                (l.process ? `${l.process}${l.pid ? ' (pid ' + l.pid + ')' : ''} — ` : '') +
+                `${l.proto.toUpperCase()} ${l.address}`;
+            if (!data.listeners || !data.listeners.length) {
+                publicEndpointPortVerified = true;
+                res.style.color = 'var(--success, #16a34a)';
+                res.textContent = '✓ ' + _('public_endpoint_port_free');
+            } else {
+                // docker-proxy/dockerd hold published container ports, so a port
+                // taken only by them is still publishable (e.g. another instance
+                // of this same box, or this one behind a forward).
+                const foreign = data.listeners.filter(l => !/^(docker-proxy|dockerd)$/.test(l.process));
+                const holders = data.listeners.map(describe).join('; ');
+                if (!foreign.length) {
+                    publicEndpointPortVerified = true;
+                    res.style.color = 'var(--warning, #fbbf24)';
+                    const warnText = data.warning ? ' ' + data.warning : '';
+                    res.textContent = '✓ ' + _('public_endpoint_port_docker') + warnText + ': ' + holders;
+                } else {
+                    publicEndpointPortVerified = false;
+                    res.style.color = 'var(--error, #dc2626)';
+                    res.textContent = _('public_endpoint_port_busy') + ' ' + holders;
+                }
+            }
+        } catch (err) {
+            publicEndpointPortVerified = false;
+            res.style.color = 'var(--error, #dc2626)';
+            res.textContent = (_('error') || 'Error') + ': ' + err.message;
+        } finally {
+            btn.disabled = false;
+            updatePublicEndpointSaveState();
+        }
     }
 
     async function savePublicEndpoint() {
@@ -2687,7 +3471,7 @@
         btn.textContent = _('saving') || 'Saving...';
 
         try {
-            await apiCall(`/api/servers/${SERVER_ID}/server_config/save`, 'POST', {
+            await apiCall(`/api/servers/${SERVER_ID}/server_config/save?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST', {
                 protocol: proto,
                 config: newConfig
             });
@@ -3298,7 +4082,9 @@
     let currentExitLinkState = null;
     const EXIT_LINK_ERROR_KEYS = ['exit_no_handshake', 'exit_mtu_too_big', 'exit_self', 'exit_legacy_obfuscation',
         'exit_not_found', 'exit_apply_failed', 'exit_in_use', 'exit_egress_failed', 'exit_dns_needs_dns',
-        'not_linked'];
+        'not_linked', 'failover_no_backups'];
+    let currentExitFailoverBackups = [];
+    let currentExitNodes = [];
 
     function exitStatusBadge(status, link) {
         const badge = (cls, text, title = '') => `<span class="badge ${cls}" title="${escapeHtml(title)}"><span class="badge-dot"></span> ${escapeHtml(text)}</span>`;
@@ -3365,8 +4151,27 @@
         unlinkBtn.classList.toggle('hidden', !link);
         document.getElementById('exitEgressBtn').classList.toggle('hidden', !link);
         document.getElementById('exitDnsGroup').classList.toggle('hidden', !link);
+        document.getElementById('exitFailoverGroup').classList.toggle('hidden', !link);
         document.getElementById('exitDnsViaExit').checked = !!(link && link.dns_via_exit);
+        // Smart Route split toggle: only meaningful for a linked instance.
+        const srGroup = document.getElementById('smartRouteGroup');
+        const srToggle = document.getElementById('smartRouteToggle');
+        const srHint = document.getElementById('smartRouteHint');
+        srGroup.classList.toggle('hidden', !link);
+        if (link) {
+            const srInstalled = !!(smartRouteStatus && smartRouteStatus.installed);
+            const srGloballyOn = srInstalled && smartRouteStatus.enabled !== false;
+            srToggle.disabled = !srGloballyOn;
+            srToggle.checked = !!link.smart_route;
+            srHint.textContent = !srInstalled
+                ? _('smartroute_toggle_install_first')
+                : (!srGloballyOn ? _('smartroute_paused_hint') : _('smartroute_toggle_hint'));
+            renderSmartRouteCounters(state.smartroute);
+        } else {
+            document.getElementById('smartRouteCounters').innerHTML = '';
+        }
         repairBtn.classList.toggle('hidden', !(link && (link.stale || !(state.exit_link_status && state.exit_link_status.up))));
+        renderExitFailover(state);
         if (!link) {
             el.innerHTML = `<div class="form-hint">${_('exit_link_none')}</div>`;
         } else {
@@ -3375,6 +4180,9 @@
         }
         let warnings = '';
         if (state.ipv6) warnings += `<div class="form-hint">⚠ ${_('exit_link_ipv6_warning')}</div>`;
+        if (link && link.smart_route_lost) {
+            warnings += `<div class="form-hint" style="color:var(--warning, #fbbf24)">⚠ ${_('smartroute_lost')}</div>`;
+        }
         if (state.mtu && state.exit_mtu && state.mtu > state.exit_mtu) {
             warnings += `<div class="form-hint" style="color:var(--danger, #f87171)">⚠ ${_('exit_link_mtu_warning').replace('{mtu}', state.mtu).replace('{exit_mtu}', state.exit_mtu)}</div>`;
         }
@@ -3395,13 +4203,16 @@
         document.getElementById('exitEgressBtn').classList.add('hidden');
         openModal('exitLinkModal');
         try {
-            const [nodes, state] = await Promise.all([
+            const [nodes, state, srStatus] = await Promise.all([
                 apiCall('/api/exit-nodes'),
                 apiCall(`/api/servers/${SERVER_ID}/exit-link/status`, 'POST', { protocol: proto }),
+                apiCall(`/api/servers/${SERVER_ID}/smartroute/status`).catch(() => null),
             ]);
+            smartRouteStatus = srStatus;
             currentExitLinkState = state;
+            currentExitNodes = nodes.exit_nodes || [];
             const own = document.body.dataset.serverUid || '';
-            const candidates = (nodes.exit_nodes || []).filter(n => n.uid !== own);
+            const candidates = currentExitNodes.filter(n => n.uid !== own);
             if (!candidates.length) {
                 hint.textContent = _('exit_no_exit_nodes');
             }
@@ -3504,6 +4315,454 @@
 
     async function repairExitLink() {
         await exitLinkRequest('/relink', { protocol: currentExitLinkProto }, 'exit_link_saved');
+    }
+
+    function exitFailoverNodes() {
+        const own = document.body.dataset.serverUid || '';
+        const primary = (currentExitLinkState && currentExitLinkState.exit_link && currentExitLinkState.exit_link.exit_uid)
+            || (currentExitLinkState && currentExitLinkState.exit_failover && currentExitLinkState.exit_failover.primary && currentExitLinkState.exit_failover.primary.uid)
+            || '';
+        return (currentExitNodes || []).filter(n => n.uid && n.uid !== own && n.uid !== primary);
+    }
+
+    function renderExitFailover(state) {
+        const fo = (state && state.exit_failover) || {};
+        const linked = !!(state && state.exit_link);
+        if (!linked) {
+            currentExitFailoverBackups = [];
+            return;
+        }
+        document.getElementById('exitFailoverEnabled').checked = !!fo.enabled;
+        document.getElementById('exitFailoverInterval').value = fo.check_interval_seconds || 45;
+        document.getElementById('exitFailoverThreshold').value = fo.failure_threshold || 3;
+        document.getElementById('exitFailoverFailbackStable').value = fo.failback_stable_seconds || 180;
+        document.getElementById('exitFailoverHandshakeAge').value = fo.handshake_max_age_seconds || 240;
+        document.getElementById('exitFailoverAutoFailback').checked = fo.auto_failback !== false;
+        document.getElementById('exitFailoverProbeEgress').checked = fo.probe_egress !== false;
+        currentExitFailoverBackups = (fo.backups || []).map(b => b.uid).filter(Boolean);
+        renderExitFailoverBackupList();
+        renderExitFailoverHealth(fo);
+        renderExitFailoverEvents(fo.events || []);
+    }
+
+    function renderExitFailoverBackupList() {
+        const box = document.getElementById('exitFailoverBackups');
+        const nodes = exitFailoverNodes();
+        const byUid = {};
+        nodes.forEach(n => { byUid[n.uid] = n; });
+        (currentExitNodes || []).forEach(n => { byUid[n.uid] = byUid[n.uid] || n; });
+        if (!currentExitFailoverBackups.length) {
+            box.innerHTML = `<div class="form-hint">${_('exit_failover_no_backups')}</div>`;
+        } else {
+            box.innerHTML = currentExitFailoverBackups.map((uid, idx) => {
+                const n = byUid[uid] || { uid, name: uid, host: '' };
+                const label = escapeHtml(`${n.name || uid}${n.host ? ' (' + n.host + ')' : ''}`);
+                return `<div style="display:flex; align-items:center; gap:var(--space-sm); margin-top:4px;">
+                    <span style="flex:1">${idx + 1}. ${label}</span>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="moveExitFailoverBackup(${idx}, -1)">↑</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="moveExitFailoverBackup(${idx}, 1)">↓</button>
+                    <button type="button" class="btn btn-danger btn-sm" onclick="removeExitFailoverBackup(${idx})">×</button>
+                </div>`;
+            }).join('');
+        }
+        const add = document.getElementById('exitFailoverAddSelect');
+        add.innerHTML = '';
+        nodes.filter(n => !currentExitFailoverBackups.includes(n.uid)).forEach(n => {
+            const opt = document.createElement('option');
+            opt.value = n.uid;
+            opt.textContent = `${n.name} (${n.host}:${n.port || '?'})${n.obfuscation ? ' [AWG]' : ''}`;
+            add.appendChild(opt);
+        });
+        add.disabled = !add.options.length;
+    }
+
+    function addExitFailoverBackup() {
+        const uid = document.getElementById('exitFailoverAddSelect').value;
+        if (!uid || currentExitFailoverBackups.includes(uid)) return;
+        currentExitFailoverBackups.push(uid);
+        renderExitFailoverBackupList();
+    }
+
+    function removeExitFailoverBackup(idx) {
+        currentExitFailoverBackups.splice(idx, 1);
+        renderExitFailoverBackupList();
+    }
+
+    function moveExitFailoverBackup(idx, delta) {
+        const next = idx + delta;
+        if (next < 0 || next >= currentExitFailoverBackups.length) return;
+        const list = currentExitFailoverBackups;
+        const tmp = list[idx];
+        list[idx] = list[next];
+        list[next] = tmp;
+        renderExitFailoverBackupList();
+    }
+
+    function renderExitFailoverHealth(fo) {
+        const el = document.getElementById('exitFailoverHealth');
+        if (!fo || !fo.enabled) {
+            el.innerHTML = `<div class="form-hint">${_('exit_failover_disabled')}</div>`;
+            return;
+        }
+        const st = fo.state || {};
+        const active = (fo.active && fo.active.name) || st.active_uid || '—';
+        const primary = (fo.primary && fo.primary.name) || st.primary_uid || '—';
+        const ok = st.last_ok;
+        const reason = st.last_reason ? ` · ${escapeHtml(st.last_reason)}` : '';
+        const health = ok === true ? _('exit_failover_healthy') : (ok === false ? _('exit_failover_unhealthy') : _('exit_status_down'));
+        const last = st.last_check_at ? escapeHtml(st.last_check_at) : '—';
+        el.innerHTML = `<div>${_('exit_failover_active').replace('{name}', escapeHtml(active))}
+            <span class="badge ${ok === true ? 'badge-success' : (ok === false ? 'badge-danger' : 'badge-secondary')}"><span class="badge-dot"></span> ${escapeHtml(health)}</span>${reason}</div>
+            <div class="form-hint">${_('exit_failover_primary').replace('{name}', escapeHtml(primary))} · ${_('exit_failover_last_check').replace('{at}', last)} · ${_('exit_failover_failures').replace('{n}', String(st.consecutive_failures || 0))}</div>`;
+    }
+
+    function renderExitFailoverEvents(events) {
+        const el = document.getElementById('exitFailoverEvents');
+        if (!events || !events.length) {
+            el.textContent = _('exit_failover_events_empty');
+            return;
+        }
+        const nodes = {};
+        (currentExitNodes || []).forEach(n => { nodes[n.uid] = n.name || n.host || n.uid; });
+        const nameOf = uid => escapeHtml(nodes[uid] || uid || '—');
+        el.innerHTML = events.slice(0, 12).map(ev => {
+            const action = escapeHtml(ev.action || '');
+            const reason = ev.reason ? ` · ${escapeHtml(ev.reason)}` : '';
+            return `<div>${escapeHtml(ev.at || '')} — ${action}: ${nameOf(ev.from_uid)} → ${nameOf(ev.to_uid)}${reason}</div>`;
+        }).join('');
+    }
+
+    async function saveExitFailover() {
+        if (!currentExitLinkProto) return;
+        try {
+            const res = await apiCall(`/api/servers/${SERVER_ID}/exit-link/failover`, 'POST', {
+                protocol: currentExitLinkProto,
+                enabled: document.getElementById('exitFailoverEnabled').checked,
+                backup_uids: currentExitFailoverBackups.slice(),
+                check_interval_seconds: Number(document.getElementById('exitFailoverInterval').value),
+                failure_threshold: Number(document.getElementById('exitFailoverThreshold').value),
+                failback_stable_seconds: Number(document.getElementById('exitFailoverFailbackStable').value),
+                handshake_max_age_seconds: Number(document.getElementById('exitFailoverHandshakeAge').value),
+                auto_failback: document.getElementById('exitFailoverAutoFailback').checked,
+                probe_egress: document.getElementById('exitFailoverProbeEgress').checked,
+            });
+            if (currentExitLinkState) currentExitLinkState.exit_failover = res.exit_failover;
+            renderExitFailover(currentExitLinkState || { exit_link: true, exit_failover: res.exit_failover });
+            showToast(_('exit_failover_saved'), 'success');
+        } catch (err) {
+            showToast(_('error') + ': ' + exitLinkErrorText(err), 'error');
+        }
+    }
+
+    async function runExitFailoverCheck() {
+        if (!currentExitLinkProto) return;
+        try {
+            const res = await apiCall(`/api/servers/${SERVER_ID}/exit-link/failover/check`, 'POST',
+                { protocol: currentExitLinkProto });
+            if (res.exit_failover && currentExitLinkState) currentExitLinkState.exit_failover = res.exit_failover;
+            renderExitFailover(currentExitLinkState || { exit_link: true, exit_failover: res.exit_failover });
+            const action = res.action && res.action !== 'stay' && res.action !== 'noop' ? res.action : 'stay';
+            showToast(_('exit_failover_checked').replace('{action}', action), 'info');
+            if (res.action === 'failover' || res.action === 'failback') setTimeout(() => checkServer(), 500);
+        } catch (err) {
+            showToast(_('error') + ': ' + exitLinkErrorText(err), 'error');
+        }
+    }
+
+    const SMARTR_ERROR_KEYS = ['app_not_installed', 'not_linked', 'protocol_not_awg', 'invalid_cidr', 'invalid_dns', 'smartroute_paused', 'server_not_found', 'partial_failure', 'rollback_incomplete'];
+
+    function smartrouteErrorText(err) {
+        return SMARTR_ERROR_KEYS.includes(err.message) ? _(err.message) : err.message;
+    }
+
+    function renderSmartRouteCard() {
+        const status = smartRouteStatus;
+        const installed = !!(status && status.installed);
+        const badgeEl = document.getElementById('smartroute-status');
+        const info = document.getElementById('smartroute-info');
+        const toggleBtn = document.getElementById('smartroute-toggle-btn');
+        if (!badgeEl) return;
+        if (!installed) {
+            badgeEl.innerHTML = `<span class="badge badge-warn"><span class="badge-dot"></span> ${_('not_installed')}</span>`;
+            if (info) info.classList.add('hidden');
+            return;
+        }
+        const enabled = status.enabled !== false;
+        badgeEl.innerHTML = enabled
+            ? `<span class="badge badge-success"><span class="badge-dot"></span> ${_('smartroute_card_running')}</span>`
+            : `<span class="badge badge-warn"><span class="badge-dot"></span> ${_('smartroute_card_paused')}</span>`;
+        if (toggleBtn) {
+            toggleBtn.textContent = enabled ? _('smartroute_card_disable') : _('smartroute_card_enable');
+            toggleBtn.classList.toggle('btn-primary', !enabled);
+            toggleBtn.classList.toggle('btn-secondary', enabled);
+            toggleBtn.onclick = () => toggleSmartRoute(!enabled);
+        }
+        const host = status.host || {};
+        const splits = status.split_instances || [];
+        const rows = [
+            `${_('smartroute_prefixes_v4')}: ${host.prefixes_v4 != null ? host.prefixes_v4 : '—'}`,
+            `${_('smartroute_prefixes_v6')}: ${host.prefixes_v6 != null ? host.prefixes_v6 : '—'}`,
+            `${_('smartroute_card_active_instances')}: ${splits.length ? splits.map(getProtoTitle).join(', ') : _('smartroute_split_none')}`,
+        ];
+        if (host.updated_at) rows.push(`${_('smartroute_updated')}: ${escapeHtml(host.updated_at)}`);
+        if (host.error) rows.push(`<span style="color:var(--danger, #f87171)">${escapeHtml(host.error)}</span>`);
+        const grid = document.getElementById('smartroute-info-grid');
+        if (grid) grid.innerHTML = rows.map(r => `<div>${r}</div>`).join('');
+        if (info) info.classList.remove('hidden');
+    }
+
+    async function toggleSmartRoute(enable) {
+        const btn = document.getElementById('smartroute-toggle-btn');
+        btn.disabled = true;
+        try {
+            const res = await apiCall(`/api/servers/${SERVER_ID}/smartroute/enable`, 'POST', { enabled: !!enable });
+            showToast(_(enable ? 'smartroute_enabled_toast' : 'smartroute_paused_toast'), 'success');
+            smartRouteStatus = await loadSmartRouteStatus();
+            renderSmartRouteCard();
+            renderMarketplace();
+        } catch (err) {
+            showToast(_('error') + ': ' + smartrouteErrorText(err), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function saveSmartRouteDnsServers() {
+        const direct = (document.getElementById('smartroute-direct-dns').value || '').trim();
+        const exit = (document.getElementById('smartroute-exit-dns').value || '').trim();
+        const btn = document.getElementById('smartroute-dns-save-btn');
+        btn.disabled = true;
+        try {
+            const res = await apiCall(`/api/servers/${SERVER_ID}/smartroute/dns-servers`, 'POST', { direct, exit });
+            showToast(_('smartroute_dns_saved_toast'), 'success');
+            if (res.failed && res.failed.length) {
+                showToast(_('smartroute_partial_failure').replace('{n}', res.failed.length), 'error');
+            }
+            smartRouteStatus = await loadSmartRouteStatus();
+            renderSmartRouteCard();
+        } catch (err) {
+            showToast(_('error') + ': ' + smartrouteErrorText(err), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    function renderSmartRouteCounters(sr) {
+        const box = document.getElementById('smartRouteCounters');
+        if (!box) return;
+        if (!sr || !sr.enabled) {
+            box.innerHTML = '';
+            return;
+        }
+        const direct = sr.direct || {};
+        const viaExit = sr.via_exit || {};
+        const directOut = sr.direct_out || {};
+        const directIn = sr.direct_in || {};
+        const viaExitOut = sr.via_exit_out || {};
+        const viaExitIn = sr.via_exit_in || {};
+        const row = (label, tot, up, down) =>
+            `<div class="form-hint">${label}: ${formatBytes(tot.bytes || 0)} (${tot.pkts || 0} pkt) ` +
+            `↑ ${formatBytes(up.bytes || 0)} · ↓ ${formatBytes(down.bytes || 0)}</div>`;
+        box.innerHTML = row(_('smartroute_counters_direct'), direct, directOut, directIn)
+            + row(_('smartroute_counters_exit'), viaExit, viaExitOut, viaExitIn);
+    }
+
+    const SMARTROUTE_ACK_KEY = 'smartroute_ack_v1';
+
+    function onSmartRouteToggleChange(enabled) {
+        const box = document.getElementById('smartRouteToggle');
+        if (!enabled) { saveSmartRouteSplit(false); return; }
+        if (localStorage.getItem(SMARTROUTE_ACK_KEY) === '1') { saveSmartRouteSplit(true); return; }
+        box.checked = false;
+        openModal('smartRouteAckModal');
+    }
+
+    let smartrouteReadmeMode = false;
+
+    function openSmartRouteReadme() {
+        smartrouteReadmeMode = true;
+        document.getElementById('smartRouteAckAcceptBtn').classList.add('hidden');
+        openModal('smartRouteAckModal');
+    }
+
+    function closeSmartRouteAck() {
+        closeModal('smartRouteAckModal');
+        if (!smartrouteReadmeMode) {
+            document.getElementById('smartRouteToggle').checked = false;
+        }
+        smartrouteReadmeMode = false;
+        document.getElementById('smartRouteAckAcceptBtn').classList.remove('hidden');
+    }
+
+    function acceptSmartRouteAck() {
+        localStorage.setItem(SMARTROUTE_ACK_KEY, '1');
+        closeModal('smartRouteAckModal');
+        const box = document.getElementById('smartRouteToggle');
+        box.checked = true;
+        saveSmartRouteSplit(true);
+    }
+
+    async function saveSmartRouteSplit(enabled) {
+        const box = document.getElementById('smartRouteToggle');
+        box.disabled = true;
+        try {
+            await apiCall(`/api/servers/${SERVER_ID}/smartroute/split`, 'POST',
+                          { protocol: currentExitLinkProto, enabled: !!enabled });
+            showToast(_(enabled ? 'smartroute_split_on' : 'smartroute_split_off'), 'success');
+            if (currentExitLinkState && currentExitLinkState.exit_link) {
+                currentExitLinkState.exit_link.smart_route = !!enabled;
+                currentExitLinkState.exit_link.smart_route_lost = false;
+            }
+            const state = await apiCall(`/api/servers/${SERVER_ID}/exit-link/status`, 'POST',
+                                        { protocol: currentExitLinkProto });
+            currentExitLinkState = state;
+            renderExitLinkState(state);
+        } catch (err) {
+            box.checked = !enabled;
+            showToast(_('error') + ': ' + smartrouteErrorText(err), 'error');
+        } finally {
+            box.disabled = !(smartRouteStatus && smartRouteStatus.installed) ||
+                (enabled && smartRouteStatus.enabled === false);
+        }
+    }
+
+    async function loadSmartRouteStatus() {
+        try {
+            smartRouteStatus = await apiCall(`/api/servers/${SERVER_ID}/smartroute/status`);
+        } catch (err) {
+            smartRouteStatus = null;
+            throw err;
+        }
+        return smartRouteStatus;
+    }
+
+    function renderSmartRouteModal(status) {
+        const installed = !!(status && status.installed);
+        const state = document.getElementById('smartRouteState');
+        document.getElementById('smartRouteInstallBtn').classList.toggle('hidden', installed);
+        document.getElementById('smartRouteUninstallBtn').classList.toggle('hidden', !installed);
+        document.getElementById('smartRouteUpdateBtn').classList.toggle('hidden', !installed);
+        document.getElementById('smartRouteOwnSaveBtn').classList.toggle('hidden', !installed);
+        document.getElementById('smartRouteOwnGroup').classList.toggle('hidden', !installed);
+        document.getElementById('smartRouteDnsGroup').classList.toggle('hidden', !installed);
+        document.getElementById('smartRouteDnsServersGroup').classList.toggle('hidden', !installed);
+        document.getElementById('smartRouteSplitsGroup').classList.toggle('hidden', !installed);
+        document.getElementById('smartRouteLists').classList.toggle('hidden', !installed);
+        if (!installed) {
+            state.innerHTML = `<span class="badge badge-warn"><span class="badge-dot"></span> ${_('not_installed')}</span>`;
+            return;
+        }
+        state.innerHTML = `<span class="badge badge-success"><span class="badge-dot"></span> ${_('installed')}</span>`;
+        const host = status.host || {};
+        const rows = [
+            `${_('smartroute_prefixes_v4')}: ${host.prefixes_v4 != null ? host.prefixes_v4 : '—'}`,
+            `${_('smartroute_prefixes_v6')}: ${host.prefixes_v6 != null ? host.prefixes_v6 : '—'}`,
+        ];
+        if (host.source_v4) rows.push(`${_('smartroute_source')}: ${escapeHtml(host.source_v4)}`);
+        if (host.updated_at) rows.push(`${_('smartroute_updated')}: ${escapeHtml(host.updated_at)}`);
+        if (host.next_update) rows.push(`${_('smartroute_next_update')}: ${escapeHtml(host.next_update)}`);
+        document.getElementById('smartRouteListsInfo').innerHTML = rows.map(r => `<div>${r}</div>`).join('');
+        document.getElementById('smartRouteListsError').textContent = host.error || '';
+        document.getElementById('smartRouteOwnSubnets').value = (status.own_subnets || []).join('\n');
+        document.getElementById('smartRouteDnsViaExit').checked = !!status.dns_via_exit;
+        document.getElementById('smartroute-direct-dns').value = status.direct_dns || '77.88.8.8';
+        document.getElementById('smartroute-exit-dns').value = status.exit_dns || '1.1.1.1';
+        const splits = status.split_instances || [];
+        document.getElementById('smartRouteSplits').textContent = splits.length
+            ? splits.map(getProtoTitle).join(', ')
+            : _('smartroute_split_none');
+    }
+
+    async function openSmartRouteModal() {
+        closeModal('marketplaceModal');
+        const state = document.getElementById('smartRouteState');
+        state.innerHTML = `<div class="form-hint">${_('loading')}</div>`;
+        openModal('smartRouteModal');
+        try {
+            renderSmartRouteModal(await loadSmartRouteStatus());
+        } catch (err) {
+            state.innerHTML = `<div class="form-hint">${_('error')}: ${escapeHtml(smartrouteErrorText(err))}</div>`;
+        }
+    }
+
+    async function installSmartRoute() {
+        const btn = document.getElementById('smartRouteInstallBtn');
+        btn.disabled = true;
+        try {
+            await apiCall(`/api/servers/${SERVER_ID}/smartroute/install`, 'POST');
+            showToast(_('smartroute_installed_toast'), 'success');
+            smartRouteStatus = await loadSmartRouteStatus();
+            renderSmartRouteModal(smartRouteStatus);
+            renderSmartRouteCard();
+            applyInstalledAppsVisibility();
+        } catch (err) {
+            showToast(_('error') + ': ' + smartrouteErrorText(err), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function uninstallSmartRoute() {
+        if (!confirm(_('smartroute_uninstall_confirm'))) return;
+        const btn = document.getElementById('smartRouteUninstallBtn');
+        btn.disabled = true;
+        try {
+            await apiCall(`/api/servers/${SERVER_ID}/smartroute/uninstall`, 'POST');
+            showToast(_('smartroute_uninstalled_toast'), 'success');
+            smartRouteStatus = await loadSmartRouteStatus();
+            renderSmartRouteModal(smartRouteStatus);
+            renderSmartRouteCard();
+            applyInstalledAppsVisibility();
+        } catch (err) {
+            showToast(_('error') + ': ' + smartrouteErrorText(err), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function updateSmartRouteLists() {
+        const btn = document.getElementById('smartRouteUpdateBtn');
+        btn.disabled = true;
+        try {
+            await apiCall(`/api/servers/${SERVER_ID}/smartroute/update`, 'POST');
+            showToast(_('smartroute_update_done'), 'success');
+            renderSmartRouteModal(await loadSmartRouteStatus());
+        } catch (err) {
+            showToast(_('error') + ': ' + smartrouteErrorText(err), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function saveSmartRouteOwnSubnets() {
+        const raw = document.getElementById('smartRouteOwnSubnets').value || '';
+        const cidrs = raw.split('\n').map(s => s.trim()).filter(Boolean);
+        const btn = document.getElementById('smartRouteOwnSaveBtn');
+        btn.disabled = true;
+        try {
+            await apiCall(`/api/servers/${SERVER_ID}/smartroute/own-subnets`, 'POST', { cidrs });
+            showToast(_('smartroute_own_subnets_saved'), 'success');
+            renderSmartRouteModal(await loadSmartRouteStatus());
+        } catch (err) {
+            showToast(_('error') + ': ' + smartrouteErrorText(err), 'error');
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function saveSmartRouteDns(enabled) {
+        const box = document.getElementById('smartRouteDnsViaExit');
+        box.disabled = true;
+        try {
+            await apiCall(`/api/servers/${SERVER_ID}/smartroute/dns`, 'POST', { enabled: !!enabled });
+            showToast(_(enabled ? 'smartroute_dns_on' : 'smartroute_dns_off'), 'success');
+            if (smartRouteStatus) smartRouteStatus.dns_via_exit = !!enabled;
+        } catch (err) {
+            box.checked = !enabled;
+            showToast(_('error') + ': ' + smartrouteErrorText(err), 'error');
+        } finally {
+            box.disabled = false;
+        }
     }
 
     async function openSocks5Settings(proto = 'socks5') {
@@ -3637,9 +4896,14 @@
                 const assignedUser = client.assigned_user || '';
                 client._online = false; // reset each render; set by the handshake badge below
 
-                // Peer internal IP shown next to the name
+                // Peer internal IP shown next to the name; public endpoint
+                // is the last-known source from awg/wg show (empty when unknown).
                 const peerIp = userData.clientIp || (userData.allowedIps || '').match(/(\d+\.\d+\.\d+\.\d+)/)?.[1] || '';
                 const ipHtml = peerIp ? ` <span class="client-ip">${escapeHtml(peerIp)}</span>` : '';
+                const endpoint = (userData.endpoint || '').trim();
+                const endpointHtml = endpoint
+                    ? ` <span class="client-endpoint" title="${escapeHtml(_('peer_endpoint'))}">🌐 ${escapeHtml(endpoint)}</span>`
+                    : '';
 
                 let metaHtml = '';
                 if (assignedUser) metaHtml += `<span class="badge badge-info" style="font-size:0.65rem;">👤 ${escapeHtml(assignedUser)}</span>`;
@@ -3721,11 +4985,11 @@
                 const canShowConfig = proto === 'xray' || true; // always show 📄 button
 
                 listEl.innerHTML += `
-                    <div class="client-item" style="${disabledStyle}" data-maxspeed="${maxSpeed}" data-assigned-user="${client.assigned_user_id || ''}">
+                    <div class="client-item" style="${disabledStyle}" data-maxspeed="${maxSpeed}" data-assigned-user="${client.assigned_user_id || ''}" data-server-id="${SERVER_ID}" data-protocol="${escapeHtml(proto)}" data-client-id="${escapeHtml(client.clientId).replace(/"/g, '&quot;')}" data-peer-name="${escapeHtml(name).replace(/"/g, '&quot;')}">
                         <div class="client-info">
                             <div class="client-avatar${client._online ? ' avatar-online' : ''}">${initial}</div>
                             <div>
-                                <div class="client-name">${escapeHtml(name)}${ipHtml}</div>
+                                <div class="client-name">${escapeHtml(name)}${ipHtml}${endpointHtml}</div>
                                 <div class="client-meta">${metaHtml || `<span class="text-muted">${_('no_data')}</span>`}</div>
                                 ${warningsHtml}
                             </div>
@@ -3735,7 +4999,7 @@
                             <button class="btn btn-secondary btn-sm btn-icon" onclick="showConnectionConfig('${escapeJs(client.clientId)}', '${escapeJs(name)}', ${!!userData.clientPrivateKey || proto === 'xray' || proto === 'telemt'})" title="${_('config')}">📄</button>
                             <button class="btn btn-secondary btn-sm btn-icon" onclick="editConnection('${escapeJs(client.clientId)}')" title="${_('edit')}">⚙️</button>
                             <button class="btn btn-secondary btn-sm btn-icon ${toggleClass}" onclick="toggleConnection('${escapeJs(client.clientId)}', ${!enabled}, this)" title="${toggleTitle}">💡</button>
-                            <button class="btn btn-danger btn-sm btn-icon" onclick="removeConnection('${escapeJs(client.clientId)}')" title="${_('delete')}">${ICON_TRASH}</button>
+                            <button class="btn btn-danger btn-sm btn-icon" onclick="removeConnection('${escapeJs(client.clientId)}', ${enabled})" title="${_('delete')}">${ICON_TRASH}</button>
                         </div>
                     </div>
                 `;
@@ -3745,6 +5009,7 @@
             showToast(_('connections_load_error') + ': ' + err.message, 'error');
         } finally {
             window.connLoading = false;
+            PeerQueue.reapplyRowStates();
             highlightPeerFromQuery();
             // A switch was requested mid-flight: load the currently selected
             // protocol now (the stale response above was dropped).
@@ -3928,18 +5193,21 @@
         }
     }
 
-    async function removeConnection(clientId) {
+    function peerRow(clientId, proto) {
+        return document.querySelector(
+            `.client-item[data-server-id="${SERVER_ID}"]` +
+            `[data-protocol="${CSS.escape(proto)}"]` +
+            `[data-client-id="${CSS.escape(String(clientId))}"]`);
+    }
+
+    function removeConnection(clientId, enabled) {
         if (!confirm(_('delete_connection_confirm'))) return;
         const proto = document.getElementById('connProtoSelect').value;
-        try {
-            await apiCall(`/api/servers/${SERVER_ID}/connections/remove`, 'POST', {
-                protocol: proto, client_id: clientId,
-            });
-            showToast(_('connection_deleted'), 'success');
-            loadConnections();
-        } catch (err) {
-            showToast(_('error') + ': ' + err.message, 'error');
-        }
+        const row = peerRow(clientId, proto);
+        PeerQueue.enqueue({
+            serverId: SERVER_ID, protocol: proto, clientId: clientId,
+            peerName: row ? row.dataset.peerName : clientId, action: 'delete',
+        });
     }
 
     // Clear connection-flood (torrent) warnings history for a peer
@@ -3960,9 +5228,10 @@
         const item = btn.closest('.client-item');
         const nameEl = item.querySelector('.client-name');
         const origHtml = nameEl.innerHTML;
-        // .client-name also contains the .client-ip span; edit the name only
+        // .client-name also contains the .client-ip / .client-endpoint spans;
+        // edit the name only
         const clone = nameEl.cloneNode(true);
-        clone.querySelectorAll('.client-ip').forEach(el => el.remove());
+        clone.querySelectorAll('.client-ip, .client-endpoint').forEach(el => el.remove());
         const oldName = clone.textContent.trim();
         const proto = document.getElementById('connProtoSelect').value;
         const isAwg = proto.startsWith('awg') || protoBase(proto) === 'wireguard';
@@ -4172,58 +5441,17 @@
         }
     }
 
-    async function toggleConnection(clientId, enable, btn) {
+    function toggleConnection(clientId, enable, btn) {
         const proto = document.getElementById('connProtoSelect').value;
-        const action = enable ? _('enable_connection_progress') : _('disable_connection_progress');
-        // Lock the whole client row and swap the bulb for a spinner until done
-        const row = btn ? btn.closest('.client-item') : null;
-        let originalContent = null;
-        if (row) {
-            row.classList.add('client-toggling');
-            row.querySelectorAll('button').forEach(b => b.disabled = true);
-        }
-        if (btn) {
-            originalContent = btn.innerHTML;
-            btn.innerHTML = '<span class="spinner"></span>';
-        }
-        const restore = () => {
-            if (row) {
-                row.classList.remove('client-toggling');
-                row.querySelectorAll('button').forEach(b => b.disabled = false);
-            }
-            if (btn && originalContent !== null) btn.innerHTML = originalContent;
-        };
-        try {
-            showToast(action, 'info');
-            await apiCall(`/api/servers/${SERVER_ID}/connections/toggle`, 'POST', {
-                protocol: proto, client_id: clientId, enable: enable,
-            });
-            showToast(enable ? _('connection_enabled') : _('connection_disabled'), 'success');
-            // Update just this row in place — no full list reload. The 5s
-            // poll reconciles speeds/badges anyway.
-            if (row && btn) {
-                row.style.opacity = enable ? '' : '0.5';
-                btn.classList.toggle('peer-toggle-off', !enable);
-                btn.title = enable ? _('stop') : _('starting');
-                btn.setAttribute('onclick', `toggleConnection('${escapeJs(clientId)}', ${!enable}, this)`);
-                const meta = row.querySelector('.client-meta');
-                if (meta) {
-                    const offBadge = meta.querySelector('.badge-danger');
-                    if (!enable && !offBadge) {
-                        meta.insertAdjacentHTML('afterbegin', `<span class="badge badge-danger" style="font-size:0.65rem">${_('stop')}</span>`);
-                    } else if (enable && offBadge) {
-                        offBadge.remove();
-                    }
-                }
-            }
-        } catch (err) {
-            showToast(_('error') + ': ' + err.message, 'error');
-        } finally {
-            // Also on success: if loadConnections() fails the row it was
-            // supposed to rebuild would stay disabled with a spinning bulb.
-            restore();
-        }
+        const row = btn && btn.closest('.client-item');
+        PeerQueue.enqueue({
+            serverId: SERVER_ID, protocol: proto, clientId: clientId,
+            peerName: row ? row.dataset.peerName : clientId,
+            action: enable ? 'enable' : 'disable',
+        });
     }
+
+    window.peerQueueOnIdle = function () { loadConnections(); };
 
     // ========== Config Tabs ==========
     function switchConfigTab(tab) {
@@ -4406,7 +5634,7 @@
         if (!confirm("⚠️ WARNING: This will completely delete all Amnezia configurations, containers, and data from /opt/amnezia on the server! Are you absolutely sure?")) return;
         try {
             showToast('Clearing server from Amnezia software...', 'info');
-            await apiCall(`/api/servers/${SERVER_ID}/clear`, 'POST');
+            await apiCall(`/api/servers/${SERVER_ID}/clear?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST');
             showToast('Server cleared successfully!', 'success');
             setTimeout(() => location.reload(), 1500);
         } catch (err) {
@@ -4416,10 +5644,39 @@
 
     async function removeServer() {
         if (!confirm("Are you sure you want to remove this server from the panel? (The server itself will not be erased).")) return;
+        const base = `/api/servers/${SERVER_ID}/delete?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`;
         try {
-            await apiCall(`/api/servers/${SERVER_ID}/delete`, 'POST');
+            const res = await apiCall(base, 'POST');
+            if (res && res.archived) {
+                showToast(_('delete_server_archived').replace('{count}', res.archived), 'success');
+            }
             window.location.href = '/';
         } catch (err) {
+            const payload = err.payload || {};
+            if (payload.code === 'traffic_finalization_required'
+                    && Array.isArray(payload.blocking) && payload.blocking.length) {
+                const details = payload.blocking
+                    .map(b => `• ${b.user_id || '?'} / ${b.protocol || '?'} / ${b.client_id || '?'}`)
+                    .join('\n');
+                const message = _('delete_server_blocked_confirm').replace('{count}', payload.blocking.length)
+                    + '\n\n' + details;
+                if (!confirm(message)) return;
+                try {
+                    const res = await apiCall(base + '&archive_blocking=true', 'POST');
+                    if (res && res.archived) {
+                        showToast(_('delete_server_archived').replace('{count}', res.archived), 'success');
+                    }
+                    window.location.href = '/';
+                } catch (retryErr) {
+                    const extra = retryErr.payload || {};
+                    if (extra.code === 'blocked_peer_still_active') {
+                        showToast(_('delete_server_blocked_still_active'), 'error');
+                    } else {
+                        showToast('Error: ' + retryErr.message, 'error');
+                    }
+                }
+                return;
+            }
             showToast('Error: ' + err.message, 'error');
         }
     }
@@ -4438,10 +5695,16 @@
     }
 
     async function loadRknBlock() {
+        if (rknBlockBusy) return rknBlockStatus;
+        const loadId = ++rknBlockLoadId;
         try {
-            rknBlockStatus = await apiCall(`/api/servers/${SERVER_ID}/rkn_scans`, 'GET');
+            const status = await apiCall(`/api/servers/${SERVER_ID}/rkn_scans?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'GET');
+            if (loadId !== rknBlockLoadId) return rknBlockStatus;
+            if (typeof status.installed !== 'boolean' || (status.server_uid !== undefined && status.server_uid !== document.body.dataset.serverUid)) throw new Error('Server identity changed');
+            rknBlockStatus = status;
         } catch (err) {
-            rknBlockStatus = null;
+            if (loadId !== rknBlockLoadId) return rknBlockStatus;
+            rknBlockStatus = {...(rknBlockStatus || {}), available: false, agent_state: 'unknown', running: false, healthy: false};
             console.warn('RKN block load failed:', err);
         }
         // Render failures must not escape: this runs during page init, and
@@ -4452,6 +5715,7 @@
             console.error('RKN block render failed:', err);
         }
         applyInstalledAppsVisibility();
+        renderMarketplace();
         return rknBlockStatus;
     }
 
@@ -4465,11 +5729,13 @@
         const installActions = document.getElementById('rknblock-actions');
         const installedActions = document.getElementById('rknblock-installed-actions');
         const toggleBtn = document.getElementById('rknblock-toggle-btn');
+        const repairBtn = document.getElementById('rknblock-repair-btn');
         const installed = !!(d && d.installed);
-        installActions.style.display = installed ? 'none' : '';
+        const unknown = !d || d.available === false;
+        installActions.style.display = installed || unknown ? 'none' : '';
         installedActions.style.display = installed ? '' : 'none';
         if (!installed) {
-            statusEl.innerHTML = `<span class="badge badge-warn"><span class="badge-dot"></span> ${_('not_installed')}</span>`;
+            statusEl.innerHTML = `<span class="badge badge-warn"><span class="badge-dot"></span> ${_(unknown ? 'rknblock_state_unreachable' : 'not_installed')}</span>`;
             infoEl.classList.add('hidden');
             if (location.hash === '#proto-rknblock' && card) {
                 setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300);
@@ -4477,18 +5743,23 @@
             return;
         }
         const agentAlive = d.agent_state !== 'unknown';
-        const running = agentAlive && d.enabled !== false;
+        const liveOn = d.running !== undefined ? d.running : (d.agent_state === 'on' && d.enabled !== false);
         const sets = d.sets || {};
         const inN = (sets.in4 || 0) + (sets.in6 || 0);
         const outN = (sets.out4 || 0) + (sets.out6 || 0);
         const setsEmpty = [sets.in4, sets.in6, sets.out4, sets.out6].every(v => !v);
+        const healthy = liveOn && d.healthy !== false && !setsEmpty;
 
         // Status badge + red scan-alert badge that opens the scans modal.
-        let badge = running
+        // Installed + running is not enough: zero lists or failed verification
+        // means the contour is doing nothing, so show a warning, not green.
+        let badge = healthy
             ? `<span class="badge badge-success"><span class="badge-dot"></span> ${_('rknblock_state_on')}</span>`
-            : (agentAlive
-                ? `<span class="badge badge-warn"><span class="badge-dot"></span> ${_('rknblock_state_off')}</span>`
-                : `<span class="badge badge-danger"><span class="badge-dot"></span> ${_('rknblock_state_unreachable')}</span>`);
+            : (liveOn
+                ? `<span class="badge badge-warn"><span class="badge-dot"></span> ${escapeHtml(setsEmpty ? _('rkn_block_sets_empty') : _('rkn_block_not_ready'))}</span>`
+                : (agentAlive
+                    ? `<span class="badge badge-warn"><span class="badge-dot"></span> ${_('rknblock_state_off')}</span>`
+                    : `<span class="badge badge-danger"><span class="badge-dot"></span> ${_('rknblock_state_unreachable')}</span>`));
         if (d.last_24h > 0) {
             badge += ` <button type="button"
                 style="background:var(--danger,#f85149); color:#fff; cursor:pointer; border:none;
@@ -4496,8 +5767,17 @@
                 onclick="openRknScansModal()"
                 title="${escapeHtml(_('rkn_block_recent'))}">⚠ ${escapeHtml(_('rkn_scan_alert'))} (${d.last_24h}) · ${escapeHtml(_('rkn_scans_more'))}</button>`;
         }
+        // Boot-restore is separate from "is it on right now": a legacy unit
+        // passes every live check and still loses all rules at reboot.
+        if (d.boot_enabled === false && d.available !== false) {
+            badge += ` <span class="badge badge-danger" title="${escapeHtml(_('rknblock_boot_warning'))}">⚠ ${escapeHtml(_('rknblock_boot_warning_short'))}</span>`;
+        }
         statusEl.innerHTML = badge;
-        toggleBtn.textContent = running ? _('rknblock_stop') : _('rknblock_start');
+        if (repairBtn) repairBtn.style.display = d.repair_available ? '' : 'none';
+        toggleBtn.textContent = liveOn ? _('rknblock_stop') : _('rknblock_start');
+        // The button used to be hardwired to `false`, so "Start" sent "disable"
+        // and the contour could never be turned back on.
+        toggleBtn.onclick = () => toggleRknBlockApp(!liveOn);
 
         // Card keeps only the short summary; full details live in the modal.
         const flags = d.flags || {};
@@ -4509,7 +5789,8 @@
             <div class="text-sm">${_('rkn_block_agent')}: ${escapeHtml(d.agent_state)} •
                 ${_('rkn_block_lists')}: ${_('rkn_block_in_short')} ${inN}, ${_('rkn_block_out_short')} ${outN}` +
                 (setsEmpty ? ` ⚠️ ${_('rkn_block_sets_empty')}` : '') +
-                (flagBits.length ? ` • ⚠️ ${_('rknblock_disabled_short')}: ${escapeHtml(flagBits.join(', '))}` : '') + `</div>`;
+                (flagBits.length ? ` • ⚠️ ${_('rknblock_disabled_short')}: ${escapeHtml(flagBits.join(', '))}` : '') +
+                (d.boot_enabled === false && d.available !== false ? `<div class="text-sm" style="color:var(--warning,#d29922)">⚠ ${escapeHtml(_('rknblock_boot_warning'))}</div>` : '') + `</div>`;
         infoEl.classList.remove('hidden');
         if (location.hash === '#proto-rknblock') {
             setTimeout(() => card.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300);
@@ -4584,7 +5865,7 @@
         const btn = document.getElementById('rknOptionsSaveBtn');
         if (btn) btn.disabled = true;
         try {
-            await apiCall(`/api/servers/${SERVER_ID}/rknblock/options`, 'POST', body);
+            await apiCall(`/api/servers/${SERVER_ID}/rknblock/options?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST', body);
             closeModal('rknOptionsModal');
             showToast(_('rknblock_opts_saved'), 'success');
             await loadRknBlock();
@@ -4598,6 +5879,9 @@
     // Host-level install with the same progress UX as protocol installs:
     // the shared installModal switches to progress-only mode (form hidden).
     async function installRknBlock() {
+        if (rknBlockBusy || !rknBlockStatus || rknBlockStatus.available === false || rknBlockStatus.installed) return;
+        rknBlockBusy = true;
+        ++rknBlockLoadId;
         closeModal('marketplaceModal');
         const btn = document.getElementById('rknblock-install-btn');
         if (btn) btn.disabled = true;
@@ -4613,23 +5897,19 @@
         fillEl.style.background = '';
         logEl.innerHTML = `<div class="log-line info">${_('install_starting')}</div>`;
         openModal('installModal');
-        const steps = [
-            { pct: 25, msg: _('rknblock_step_download') },
-            { pct: 45, msg: _('rknblock_step_sets') },
-            { pct: 65, msg: _('rknblock_step_rules') },
-            { pct: 85, msg: _('rknblock_step_agent') },
-        ];
-        let stepIdx = 0;
+        // The install is one long SSH call; its internals are not observable
+        // here. Do not invent per-stage progress, just say it takes a while.
+        logEl.innerHTML += `<div class="log-line info">${_('rknblock_install_wait')}</div>`;
+        logEl.scrollTop = logEl.scrollHeight;
+        let pct = 10;
         const progressInterval = setInterval(() => {
-            if (stepIdx < steps.length) {
-                fillEl.style.width = steps[stepIdx].pct + '%';
-                logEl.innerHTML += `<div class="log-line info">${steps[stepIdx].msg}</div>`;
-                logEl.scrollTop = logEl.scrollHeight;
-                stepIdx++;
-            }
-        }, 1500);
+            pct = Math.min(90, pct + 2);
+            fillEl.style.width = pct + '%';
+        }, 2000);
         try {
-            await apiCall(`/api/servers/${SERVER_ID}/rknblock/install`, 'POST');
+            await apiCall(`/api/servers/${SERVER_ID}/rknblock/install?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST');
+            rknBlockStatus = {installed: true, available: false, agent_state: 'unknown', running: false, healthy: false};
+            rknBlockBusy = false;
             clearInterval(progressInterval);
             fillEl.style.width = '100%';
             fillEl.style.background = 'var(--success, #4ade80)';
@@ -4642,22 +5922,31 @@
             document.getElementById('installDone').style.display = '';
         } catch (err) {
             clearInterval(progressInterval);
+            rknBlockStatus = {...(rknBlockStatus || {}), available: false, agent_state: 'unknown', running: false, healthy: false};
+            applyInstalledAppsVisibility();
+            renderMarketplace();
             fillEl.style.background = 'var(--danger, #f85149)';
             logEl.innerHTML += `<div class="log-line error">${_('error')}: ${escapeHtml(err.message || err)}</div>`;
             logEl.scrollTop = logEl.scrollHeight;
             showToast(_('error') + ': ' + (err.message || err), 'error');
             document.getElementById('installDone').style.display = '';
         } finally {
+            rknBlockBusy = false;
             if (btn) btn.disabled = false;
         }
     }
 
     async function uninstallRknBlock() {
+        if (rknBlockBusy) return;
         if (!confirm(_('rknblock_uninstall_confirm'))) return;
+        rknBlockBusy = true;
+        ++rknBlockLoadId;
         const btn = document.getElementById('rknblock-uninstall-btn');
         btn.disabled = true;
         try {
-            await apiCall(`/api/servers/${SERVER_ID}/rknblock/uninstall`, 'POST');
+            await apiCall(`/api/servers/${SERVER_ID}/rknblock/uninstall?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST');
+            rknBlockStatus = {installed: false, available: false};
+            rknBlockBusy = false;
             showToast(_('rknblock_uninstalled_toast'), 'success');
             await loadRknBlock();
             applyInstalledAppsVisibility();
@@ -4665,7 +5954,29 @@
         } catch (err) {
             showToast(_('error') + ': ' + (err.message || err), 'error');
         } finally {
+            rknBlockBusy = false;
             btn.disabled = false;
+        }
+    }
+
+    async function repairRknBoot() {
+        if (rknBlockBusy) return;
+        rknBlockBusy = true;
+        ++rknBlockLoadId;
+        const btn = document.getElementById('rknblock-repair-btn');
+        if (btn) { btn.disabled = true; btn.textContent = _('rknblock_repairing'); }
+        try {
+            await apiCall(`/api/servers/${SERVER_ID}/rknblock/repair?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST', {});
+            rknBlockBusy = false;
+            showToast(_('rknblock_boot_repaired'), 'success');
+            await loadRknBlock();
+        } catch (err) {
+            rknBlockBusy = false;
+            showToast(_('rknblock_boot_repair_failed') + ': ' + (err.message || err), 'error');
+            await loadRknBlock();
+        } finally {
+            rknBlockBusy = false;
+            if (btn) { btn.disabled = false; btn.textContent = _('rknblock_repair_boot'); }
         }
     }
 
@@ -4673,7 +5984,7 @@
         const btn = document.getElementById('rknblock-toggle-btn');
         btn.disabled = true;
         try {
-            await apiCall(`/api/servers/${SERVER_ID}/rknblock/enable`, 'POST', { enabled: !!enable });
+            await apiCall(`/api/servers/${SERVER_ID}/rknblock/enable?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST', { enabled: !!enable });
             showToast(_(enable ? 'rknblock_started_toast' : 'rknblock_stopped_toast'), 'success');
             await loadRknBlock();
         } catch (err) {
@@ -4687,7 +5998,7 @@
         const btn = document.getElementById('rknblock-update-btn');
         btn.disabled = true;
         try {
-            await apiCall(`/api/servers/${SERVER_ID}/rknblock/update`, 'POST');
+            await apiCall(`/api/servers/${SERVER_ID}/rknblock/update?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST');
             showToast(_('rknblock_updated_toast'), 'success');
             await loadRknBlock();
         } catch (err) {
@@ -4702,7 +6013,7 @@
         const btn = document.getElementById('rknClearBtn');
         btn.disabled = true;
         try {
-            await apiCall(`/api/servers/${SERVER_ID}/rkn_scans/clear`, 'POST', {});
+            await apiCall(`/api/servers/${SERVER_ID}/rkn_scans/clear?server_uid=${encodeURIComponent(document.body.dataset.serverUid || '')}`, 'POST', {});
             await loadRknBlock();
             showToast(_('rkn_block_cleared'), 'success');
         } catch (err) {
