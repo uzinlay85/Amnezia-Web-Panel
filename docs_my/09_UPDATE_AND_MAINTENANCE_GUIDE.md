@@ -44,6 +44,15 @@ sudo bash scripts/vps_update.sh --check
 sudo bash scripts/vps_update.sh --no-bind-all
 ```
 
+> 📍 **Repo နေရာ (path) မတူရင်:** `~` က လက်ရှိ user ရဲ့ home ဖြစ်တယ်။ `root` နဲ့ login ဝင်ထားပေမယ့် repo က `/home/zinko/Amnezia-Web-Panel` မှာရှိရင် ထို absolute path ကို သုံးပါ:
+> ```bash
+> cd /home/zinko/Amnezia-Web-Panel && sudo bash scripts/vps_update.sh
+> ```
+> Repo နေရာ မသေချာရင် ရှာပါ:
+> ```bash
+> ls -d /home/*/Amnezia-Web-Panel /root/Amnezia-Web-Panel 2>/dev/null
+> ```
+
 > 💡 Script ကို repo မဆွဲဘဲ တိုက်ရိုက် run လိုပါက:
 > ```bash
 > curl -sSL https://raw.githubusercontent.com/uzinlay85/Amnezia-Web-Panel/main/scripts/vps_update.sh | sudo bash

@@ -35,6 +35,10 @@ fi
 
 cd "$APP_DIR"
 git config --global --add safe.directory "$APP_DIR" 2>/dev/null || true
+# The checkout may be owned by a non-root user while this runs as root
+# (e.g. repo in /home/<user>, root shell). Restore ownership after writing
+# so the service (which may run as that user) keeps its access.
+REPO_USER="$(stat -c '%U' "$APP_DIR" 2>/dev/null || echo root)"
 
 say "Repository : $APP_DIR"
 say "Service    : $SERVICE"
@@ -62,6 +66,10 @@ else
     if [ -n "$REQ_CHANGED" ] && [ -x venv/bin/pip ]; then
         say "requirements.txt changed -> installing Python dependencies"
         venv/bin/pip install -q -r requirements.txt
+    fi
+
+    if [ -n "${REPO_USER:-}" ] && [ "$REPO_USER" != "root" ]; then
+        chown -R "${REPO_USER}:${REPO_USER}" "$APP_DIR" 2>/dev/null || true
     fi
 fi
 
