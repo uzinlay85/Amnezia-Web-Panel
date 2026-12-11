@@ -52,6 +52,10 @@ curl -sSL https://raw.githubusercontent.com/uzinlay85/Amnezia-Web-Panel/main/scr
 
 ### ၄။ VPS ကို တစ်ကြောင်းတည်း Update လုပ်ရန် (git pull + pip + bind + restart):
 ```bash
+# Repo path မည်သည့်နေရာမှာ ရှိရှိ (path မတူလည်း) — တစ်ကြောင်းတည်း:
+curl -sSL https://raw.githubusercontent.com/uzinlay85/Amnezia-Web-Panel/main/scripts/vps_update.sh | sudo bash
+
+# သို့မဟုတ် repo ထဲမှ တိုက်ရိုက်:
 cd ~/Amnezia-Web-Panel && sudo bash scripts/vps_update.sh
 ```
 

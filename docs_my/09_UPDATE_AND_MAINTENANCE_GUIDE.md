@@ -44,18 +44,16 @@ sudo bash scripts/vps_update.sh --check
 sudo bash scripts/vps_update.sh --no-bind-all
 ```
 
-> 📍 **Repo နေရာ (path) မတူရင်:** `~` က လက်ရှိ user ရဲ့ home ဖြစ်တယ်။ `root` နဲ့ login ဝင်ထားပေမယ့် repo က `/home/zinko/Amnezia-Web-Panel` မှာရှိရင် ထို absolute path ကို သုံးပါ:
-> ```bash
-> cd /home/zinko/Amnezia-Web-Panel && sudo bash scripts/vps_update.sh
-> ```
-> Repo နေရာ မသေချာရင် ရှာပါ:
-> ```bash
-> ls -d /home/*/Amnezia-Web-Panel /root/Amnezia-Web-Panel 2>/dev/null
-> ```
-
-> 💡 Script ကို repo မဆွဲဘဲ တိုက်ရိုက် run လိုပါက:
+> 🌐 **Path မတူလည်း အလုပ်လုပ်တဲ့ တစ်ကြောင်းတည်း (အကြံပြုချက်):**
+> Repo က `/root/...` ဒါမှမဟုတ် `/home/<user>/...` မည်သည့်နေရာမှာ ရှိရှိ script က **systemd `WorkingDirectory` ကနေ repo ကို အလိုအလျောက် ရှာပါတယ်**။ ဒါကြောင့် server တစ်လုံးစီမှာ `cd` မလုပ်ဘဲ ဒီတစ်ကြောင်းတည်း run ရုံပါ:
 > ```bash
 > curl -sSL https://raw.githubusercontent.com/uzinlay85/Amnezia-Web-Panel/main/scripts/vps_update.sh | sudo bash
+> ```
+> (နောက်ပိုင်း `git pull` မလိုဘဲ script က fetch/pull ကို ကိုယ်တိုင်လုပ်ပေးပါတယ်)
+
+> 📍 **Server တစ်လုံးစီနဲ့ repo path မတူနိုင်တယ်:** ဥပမာ racknerd က `/root/Amnezia-Web-Panel`၊ servarica က `/home/zinko/Amnezia-Web-Panel`။ Repo နေရာ မသေချာရင် ရှာပါ:
+> ```bash
+> ls -d /root/Amnezia-Web-Panel /home/*/Amnezia-Web-Panel 2>/dev/null
 > ```
 
 ---

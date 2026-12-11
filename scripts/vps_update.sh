@@ -8,6 +8,7 @@
 #   sudo bash scripts/vps_update.sh                # update + ensure 0.0.0.0 bind
 #   sudo bash scripts/vps_update.sh --no-bind-all  # update only (keep current bind)
 #   sudo bash scripts/vps_update.sh --check        # only report if an update exists
+#   curl -sSL <raw-url>/scripts/vps_update.sh | sudo bash   # any path, auto-locates repo
 #
 # Environment overrides:
 #   SERVICE_NAME=amnezia-panel        # systemd unit name
@@ -18,8 +19,24 @@
 set -euo pipefail
 
 SERVICE="${SERVICE_NAME:-amnezia-panel}"
-APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || true)"
 MODE="${1:-update}"
+
+# Resolve the repository directory so the same command works on any host and
+# any path (repo in /root, /home/<user>, ...):
+#   1) the script's own location  (`bash scripts/vps_update.sh`)
+#   2) the systemd unit WorkingDirectory  (also when piped: `curl ... | bash`)
+#   3) a search of the usual home roots
+APP_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ]; then
+    APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || true)"
+fi
+if [ -z "${APP_DIR:-}" ] || [ ! -d "$APP_DIR/.git" ]; then
+    APP_DIR="$(systemctl show -p WorkingDirectory --value "$SERVICE" 2>/dev/null || true)"
+    APP_DIR="${APP_DIR// /}"
+fi
+if [ -z "${APP_DIR:-}" ] || [ ! -d "$APP_DIR/.git" ]; then
+    APP_DIR="$(ls -d /root/Amnezia-Web-Panel /home/*/Amnezia-Web-Panel 2>/dev/null | head -n1 || true)"
+fi
 
 c_green='\033[0;32m'; c_yellow='\033[1;33m'; c_red='\033[0;31m'; c_reset='\033[0m'
 say()  { printf "${c_green}%s${c_reset}\n" "$*"; }
@@ -27,7 +44,7 @@ warn() { printf "${c_yellow}%s${c_reset}\n" "$*"; }
 die()  { printf "${c_red}%s${c_reset}\n" "$*" >&2; exit 1; }
 
 if [ -z "${APP_DIR:-}" ] || [ ! -d "$APP_DIR/.git" ]; then
-    die "Cannot find the git repo. Run this from inside the Amnezia-Web-Panel checkout: sudo bash scripts/vps_update.sh"
+    die "Cannot locate the Amnezia-Web-Panel checkout. Set SERVICE_NAME to the panel's systemd unit, or run: curl -sSL <raw-url>/scripts/vps_update.sh | sudo bash"
 fi
 if [ "$(id -u)" -ne 0 ]; then
     die "Please run with sudo or as root: sudo bash scripts/vps_update.sh"
