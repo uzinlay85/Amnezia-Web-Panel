@@ -16,6 +16,7 @@
 | **06** | **VPS Monitoring, Logging & Security Guide** | Log များ စောင့်ကြည့်ခြင်း၊ System Performance (CPU/RAM/Disk/Network) စစ်ဆေးခြင်းနှင့် Hacker Attack / Port Scan ကာကွယ်နည်းများ | [👉 06_VPS_MONITORING_AND_LOGGING_GUIDE.md](06_VPS_MONITORING_AND_LOGGING_GUIDE.md) |
 | **07** | **Cloudflare CDN + 3X-UI Setup Guide** | ATOM/MPT ISP DPI နှင့် VPS IP Block / DDoS Null-Route များကို Cloudflare Free CDN (VLESS-WebSocket) ဖြင့် ကျော်လွှားတပ်ဆင်နည်း | [👉 07_CLOUDFLARE_3XUI_SETUP_GUIDE.md](07_CLOUDFLARE_3XUI_SETUP_GUIDE.md) |
 | **08** | **v1.7.7 SSH Known Hosts & MTU/MSS Fix** | v1.7.7 ၏ SSH Host Key Verification (`RejectPolicy`), `backing off 300s`, Cloudflare-Protected IP MTU/MSS Clamping နှင့် Docker Build Timeout ဖြေရှင်းနည်းများ | [👉 08_V177_SSH_KNOWN_HOSTS_AND_MTU_TROUBLESHOOTING.md](08_V177_SSH_KNOWN_HOSTS_AND_MTU_TROUBLESHOOTING.md) |
+| **09** | **Update & Maintenance Guide** | One-Click Update Script၊ manual update၊ `ERR_CONNECTION_REFUSED` (0.0.0.0 bind) ဖြေရှင်းနည်း၊ Auto-Update Cron နှင့် အခြား Server များအတွက် ပြင်ဆင်နည်း | [👉 09_UPDATE_AND_MAINTENANCE_GUIDE.md](09_UPDATE_AND_MAINTENANCE_GUIDE.md) |
 
 ---
 
@@ -47,6 +48,11 @@ cd ~/Amnezia-Web-Panel && sudo bash scripts/auto_update.sh --install
 ### ၃။ Universal Free Let's Encrypt SSL တပ်ဆင်ရန် (မိမိ Domain အတွက်):
 ```bash
 curl -sSL https://raw.githubusercontent.com/uzinlay85/Amnezia-Web-Panel/main/scripts/setup_ssl.sh | sudo bash -s -- <YOUR_DOMAIN>
+```
+
+### ၄။ VPS ကို တစ်ကြောင်းတည်း Update လုပ်ရန် (git pull + pip + bind + restart):
+```bash
+cd ~/Amnezia-Web-Panel && sudo bash scripts/vps_update.sh
 ```
 
 ---

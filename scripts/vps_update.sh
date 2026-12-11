@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Amnezia Web Panel - one-shot VPS update
+#   git pull  ->  pip install (only if requirements changed)  ->
+#   keep the panel reachable on 0.0.0.0  ->  restart the service
+#
+# Usage (run as root / with sudo):
+#   sudo bash scripts/vps_update.sh                # update + ensure 0.0.0.0 bind
+#   sudo bash scripts/vps_update.sh --no-bind-all  # update only (keep current bind)
+#   sudo bash scripts/vps_update.sh --check        # only report if an update exists
+#
+# Environment overrides:
+#   SERVICE_NAME=amnezia-panel        # systemd unit name
+#
+# Designed for a checkout that tracks origin/main (no local commits). Every
+# step is idempotent, so running it twice in a row is harmless.
+# =============================================================================
+set -euo pipefail
+
+SERVICE="${SERVICE_NAME:-amnezia-panel}"
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd || true)"
+MODE="${1:-update}"
+
+c_green='\033[0;32m'; c_yellow='\033[1;33m'; c_red='\033[0;31m'; c_reset='\033[0m'
+say()  { printf "${c_green}%s${c_reset}\n" "$*"; }
+warn() { printf "${c_yellow}%s${c_reset}\n" "$*"; }
+die()  { printf "${c_red}%s${c_reset}\n" "$*" >&2; exit 1; }
+
+if [ -z "${APP_DIR:-}" ] || [ ! -d "$APP_DIR/.git" ]; then
+    die "Cannot find the git repo. Run this from inside the Amnezia-Web-Panel checkout: sudo bash scripts/vps_update.sh"
+fi
+if [ "$(id -u)" -ne 0 ]; then
+    die "Please run with sudo or as root: sudo bash scripts/vps_update.sh"
+fi
+
+cd "$APP_DIR"
+git config --global --add safe.directory "$APP_DIR" 2>/dev/null || true
+
+say "Repository : $APP_DIR"
+say "Service    : $SERVICE"
+
+git fetch origin main --quiet || die "git fetch failed (check network / remote)."
+LOCAL="$(git rev-parse HEAD)"
+REMOTE="$(git rev-parse origin/main)"
+
+if [ "$LOCAL" = "$REMOTE" ]; then
+    say "Already up to date ($(git rev-parse --short HEAD))."
+else
+    say "Update available: $(git rev-parse --short "$LOCAL") -> $(git rev-parse --short "$REMOTE")"
+    if [ "$MODE" = "--check" ]; then
+        exit 0
+    fi
+
+    REQ_CHANGED=""
+    if git diff --name-only "$LOCAL" "$REMOTE" | grep -qx 'requirements.txt'; then
+        REQ_CHANGED="1"
+    fi
+
+    say "Pulling origin/main ..."
+    git pull --ff-only origin main
+
+    if [ -n "$REQ_CHANGED" ] && [ -x venv/bin/pip ]; then
+        say "requirements.txt changed -> installing Python dependencies"
+        venv/bin/pip install -q -r requirements.txt
+    fi
+fi
+
+if [ "$MODE" = "--check" ]; then
+    exit 0
+fi
+
+# Upstream now binds the panel to 127.0.0.1 by default. A persistent systemd
+# drop-in keeps it reachable on 0.0.0.0 across updates and restarts. Skip it
+# with --no-bind-all (e.g. when a reverse proxy on the host handles exposure).
+if [ "$MODE" != "--no-bind-all" ]; then
+    say "Ensuring panel listens on all interfaces (0.0.0.0)"
+    mkdir -p "/etc/systemd/system/${SERVICE}.service.d"
+    cat > "/etc/systemd/system/${SERVICE}.service.d/bind.conf" <<'EOF'
+[Service]
+Environment=PANEL_BIND_ALL_INTERFACES=1
+EOF
+fi
+
+say "Reloading systemd and restarting $SERVICE ..."
+systemctl daemon-reload
+systemctl restart "$SERVICE"
+sleep 1
+
+if systemctl is-active --quiet "$SERVICE"; then
+    say "Service is running."
+else
+    warn "Service is NOT active. Recent logs:"
+    journalctl -u "$SERVICE" -n 40 --no-pager || true
+    exit 1
+fi
+
+say "Listening ports:"
+ss -tlnp 2>/dev/null | grep -i python || ss -tlnp 2>/dev/null | grep -E ':(5000|5001)' || true
+
+say "Done. Version: $(git describe --tags --always 2>/dev/null || git rev-parse --short HEAD)"
+say "If the panel is unreachable, check the firewall (ufw) and Settings -> SSL panel port."
