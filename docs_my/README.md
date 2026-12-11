@@ -18,6 +18,7 @@
 | **08** | **v1.7.7 SSH Known Hosts & MTU/MSS Fix** | v1.7.7 ၏ SSH Host Key Verification (`RejectPolicy`), `backing off 300s`, Cloudflare-Protected IP MTU/MSS Clamping နှင့် Docker Build Timeout ဖြေရှင်းနည်းများ | [👉 08_V177_SSH_KNOWN_HOSTS_AND_MTU_TROUBLESHOOTING.md](08_V177_SSH_KNOWN_HOSTS_AND_MTU_TROUBLESHOOTING.md) |
 | **09** | **Update & Maintenance Guide** | One-Click Update Script၊ manual update၊ `ERR_CONNECTION_REFUSED` (0.0.0.0 bind) ဖြေရှင်းနည်း၊ Auto-Update Cron နှင့် အခြား Server များအတွက် ပြင်ဆင်နည်း | [👉 09_UPDATE_AND_MAINTENANCE_GUIDE.md](09_UPDATE_AND_MAINTENANCE_GUIDE.md) |
 | **10** | **Fork Upstream Sync & VPS Update Guide** | Fork ကို Upstream နှင့် Sync (conflict ဖြေရှိး၊ custom feature ထိန်း) နှင့် Server ၃ လုံးစလုံးအတွက် Universal one-command VPS update | [👉 10_FORK_UPSTREAM_SYNC_AND_VPS_UPDATE.md](10_FORK_UPSTREAM_SYNC_AND_VPS_UPDATE.md) |
+| **11** | **Features Overview (လုပ်ဆောင်ချက် အပြည့်အစုံ)** | Protocols, Services, Server/User/Connection စီမံ၊ Self-service, Email, Telegram, Marketplace apps, Exit node, Networking, Settings, Backup, Security, Fork တိုးချက်များ — အားလုံး မြန်မာလို ခြုံငုံချက် | [👉 11_FEATURES_OVERVIEW.md](11_FEATURES_OVERVIEW.md) |
 
 ---
 
