@@ -102,8 +102,22 @@ else
     exit 1
 fi
 
-say "Listening ports:"
-ss -tlnp 2>/dev/null | grep -i python || ss -tlnp 2>/dev/null | grep -E ':(5000|5001)' || true
+# uvicorn may need a moment (SSL cert load, storage bootstrap) before it binds.
+say "Waiting for the panel to bind ..."
+BOUND=""
+for _ in $(seq 1 15); do
+    BOUND="$(ss -tlnp 2>/dev/null | grep -iE 'python|:(5000|5001)\b' || true)"
+    [ -n "$BOUND" ] && break
+    sleep 1
+done
+
+if [ -n "$BOUND" ]; then
+    say "Listening ports:"
+    printf '%s\n' "$BOUND"
+else
+    warn "No listening socket detected (ss may be missing, or the panel uses another port)."
+    warn "Check: journalctl -u $SERVICE -n 60 --no-pager | grep -i 'running on'"
+fi
 
 say "Done. Version: $(git describe --tags --always 2>/dev/null || git rev-parse --short HEAD)"
 say "If the panel is unreachable, check the firewall (ufw) and Settings -> SSL panel port."
