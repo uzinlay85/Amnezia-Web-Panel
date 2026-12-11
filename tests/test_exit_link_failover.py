@@ -263,7 +263,7 @@ class FailoverHttpTests(unittest.TestCase):
         with open(panel.DATA_FILE, 'w', encoding='utf-8') as f:
             json.dump({
                 'servers': with_third_exit()['servers'],
-                'users': [],
+                'users': [{'id': 'admin-id', 'username': 'admin', 'password_hash': panel.hash_password('admin'), 'role': 'admin', 'enabled': True}],
                 'user_connections': [],
             }, f)
         self._monitor_flag = panel._conn_monitor_started
@@ -282,7 +282,7 @@ class FailoverHttpTests(unittest.TestCase):
             for path in ('/api/servers/0/exit-link/failover',
                          '/api/servers/0/exit-link/failover/check'):
                 response = client.post(path, json={'protocol': 'awg2'})
-                self.assertEqual(response.status_code, 403, path)
+                self.assertEqual(response.status_code, 401, path)
 
     def test_failover_save_roundtrip_when_logged_in(self):
         with TestClient(panel.app) as client:

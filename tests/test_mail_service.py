@@ -134,7 +134,7 @@ def make_service(data, smtp_client=None, dead_hosts=(), **kwargs):
         get_ssh=get_ssh,
         get_protocol_manager=lambda ssh, protocol: FakeManager(configs),
         manager_call=lambda manager, method, protocol, *a, **kw: getattr(manager, method)(protocol, *a, **kw),
-        config_payloads=lambda config, server, protocol: {
+        config_payloads=lambda config, server, protocol, client_name='': {
             'config': config, 'vpn_link': 'vpn://KEY-' + protocol, 'vpn_qr_chunks': [],
             'vpn_name': protocol},
         protocol_display_name=lambda protocol, *metadata: protocol.upper(),
@@ -555,7 +555,7 @@ class MailApiTests(unittest.TestCase):
         self._mail_svc = panel.mail_svc
         panel.DATA_FILE = os.path.join(self.tmp, 'data.json')
         with open(panel.DATA_FILE, 'w', encoding='utf-8') as f:
-            json.dump({'servers': [], 'users': [], 'user_connections': []}, f)
+            json.dump({'servers': [], 'users': [{'id': 'admin-id', 'username': 'admin', 'password_hash': panel.hash_password('admin'), 'role': 'admin', 'enabled': True}], 'user_connections': []}, f)
         self._monitor_flag = panel._conn_monitor_started
         panel._conn_monitor_started = True
 
@@ -606,7 +606,7 @@ class MailApiTests(unittest.TestCase):
                                 ('get', '/api/users/mail/bulk/status')):
                 response = (client.get(url) if method == 'get'
                             else client.post(url, json={}))
-                self.assertEqual(response.status_code, 403, f'{method} {url}: {response.text}')
+                self.assertEqual(response.status_code, 401, f'{method} {url}: {response.text}')
 
     def test_sending_reports_the_error_in_the_admin_language(self):
         with TestClient(panel.app) as client:

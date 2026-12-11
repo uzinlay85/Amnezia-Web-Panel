@@ -13,11 +13,15 @@ from datetime import datetime
 
 from managers.awg_manager import (
     AWG_QUICK_FORCE_USERSPACE_PATCH,
-    TRANSIT_PARAM_KEYS,
     AWGManager,
-    generate_awg_params,
     generate_psk,
+    generate_transit_params,
+    is_awg31_params,
+    mtu_or_fail,
+    transit_mtu,
+    transit_param_lines,
 )
+import warp_service as warp_logic
 
 logger = logging.getLogger(__name__)
 
@@ -81,9 +85,14 @@ class ExitManager(AWGManager):
         return 'awg-quick'
 
     def _userspace_guard(self, protocol_type=None):
-        # The transit config carries no AWG 3.1 keys, so an old kernel module
-        # accepts it; a missing module is caught by awg-quick's own fallback.
+        # The transit link must run on the kernel module: a userspace
+        # amneziawg-go fallback is refused at install/link time instead of
+        # being silently used (see install_protocol / transit_backend).
         return ''
+
+    def transit_backend(self):
+        """'kernel' / 'userspace' / 'down' for the transit0 interface."""
+        return self._tunnel_backend(self.PROTOCOL, self.INTERFACE)
 
     def _clients_table_path(self):
         return self.PEERS_TABLE
@@ -125,37 +134,66 @@ class ExitManager(AWGManager):
         """Address line of the exit itself: first host of the transit subnet."""
         return f"{net.network_address + 1}/{net.prefixlen}"
 
-    def _render_start_script(self, protocol_type=None, config_path=None):
+    def _render_start_script(self, protocol_type=None, config_path=None,
+                             warp_ctx=None):
         net = ipaddress.ip_network(EXIT_DEFAULTS['subnet'])
+        pre_blocks = ()
+        extra_blocks = (self._mss_clamp_body(self.INTERFACE),)
+        if warp_ctx and warp_ctx.get('active'):
+            functions = self._warp_shell_functions(
+                warp_ctx,
+                'awg-quick',
+                'awg',
+                '$SUBNET',
+                '$IFACE',
+                '$SUBNET6',
+                pref_c2c=warp_logic.WARP_PREF_B_TRANSIT,
+                transit_cidr=warp_ctx.get('transit_cidr') or '',
+                marker='/opt/amnezia/exit/warp-link',
+                include_helpers=True,
+                userspace='amneziawg-go' in self._docker_image(protocol_type),
+            )
+            pre_blocks = (functions + 'x_warp_killswitch_on\n',)
+            extra_blocks = (
+                self._mss_clamp_body(self.INTERFACE),
+                '# ---- WARP egress: bring it up now that the transit link exists ----\n'
+                'x_warp_up || echo "! warp link not applied, transit stays on the kill-switch"\n',
+            )
         return self._start_script_body(
             self.CONFIG_PATH,
             'awg-quick',
             '',
             self._subnet_gateway(net),
             self._bwlimits_path(),
-            extra_blocks=(self._mss_clamp_body(self.INTERFACE),),
+            pre_blocks=pre_blocks,
+            extra_blocks=extra_blocks,
         )
 
     def _transit_config(self, port, net, awg_params):
         """transit0.conf. Panel metadata lives inside [Interface] as comments
         (remove_client() splits the file on `[` and would drop anything before
         the first section)."""
-        obfuscation_lines = ''.join(
-            f"{config_key} = {awg_params[param_key]}\n"
-            for param_key, config_key in TRANSIT_PARAM_KEYS
-            if awg_params and awg_params.get(param_key)
-        )
+        from managers.port_validation import canonical_port
+        port = canonical_port(port)
         return (
             "[Interface]\n"
             "# Managed by Amnezia Web Panel - exit node transit endpoint\n"
             f"# Subnet = {net}\n"
             f"# Obfuscation = {'on' if awg_params else 'off'}\n"
+            f"# ProtocolVersion = {self._protocol_version(awg_params) or 'wireguard'}\n"
             "PrivateKey = $(cat wireguard_server_private_key.key)\n"
             f"Address = {self._subnet_gateway(net)}\n"
             f"ListenPort = {port}\n"
-            f"MTU = {EXIT_DEFAULTS['mtu']}\n"
-            f"{obfuscation_lines}"
+            f"MTU = {mtu_or_fail(transit_mtu(awg_params))}\n"
+            f"{transit_param_lines(awg_params) if awg_params else ''}"
         )
+
+    @staticmethod
+    def _protocol_version(awg_params):
+        """'3.1' for a header-protected transit, '2.0' for the legacy set."""
+        if not awg_params:
+            return None
+        return '3.1' if is_awg31_params(awg_params) else '2.0'
 
     def _configure_exit_container(self, port, net, awg_params):
         """Generate the key pair (kept if present) and write transit0.conf.
@@ -165,9 +203,13 @@ class ExitManager(AWGManager):
         so dropping them would silently break every exit link on the next
         reinstall or settings change.
 
-        The script body is embedded in ``bash -c '...'``, so it must not contain
-        a single quote: only double quotes are safe in here.
+        The script body is passed to ``bash -c`` as one ``shlex.quote``-d
+        argument: a single quote in the script is data, not a way out of the
+        quoting. The port is re-validated here, not trusted from the caller.
         """
+        from managers.port_validation import canonical_port
+        import shlex
+        port = canonical_port(port)
         script = f"""
 set -e
 mkdir -p {self.CONFIG_DIR} && cd {self.CONFIG_DIR} && umask 077
@@ -184,21 +226,24 @@ if [ -n "$PEERS" ]; then
 fi
 """
         out, err, code = self.ssh.run_sudo_command(
-            f"docker exec -i {self.CONTAINER_NAME} bash -c '{script}'"
+            f"docker exec -i {self.CONTAINER_NAME} bash -c {shlex.quote(script)}"
         )
         if code != 0:
             raise RuntimeError(f"Failed to configure the transit endpoint: {err}")
 
     def install_protocol(self, protocol_type='exit', port=None, subnet=None,
-                         obfuscation=False, **_ignored):
+                         obfuscation=False, awg3=None, warp_ctx=None, **_ignored):
         """Install the exit-node container.
 
         `subnet` is the transit subnet shared with the entry nodes (must be an
         IPv4 /24: the peer allocator hands out the last octet); `obfuscation`
         turns the transit link into AmneziaWG with junk/handshake obfuscation,
-        otherwise it speaks plain WireGuard.
+        otherwise it speaks plain WireGuard. `awg3` upgrades that obfuscation
+        to the 3.1 key set (header protection, random trailers, content
+        padding); entry nodes must speak 3.1 to link to such an exit.
         """
-        port = str(port or EXIT_DEFAULTS['port']).strip()
+        from managers.port_validation import canonical_port
+        port = canonical_port(EXIT_DEFAULTS['port'] if port is None else port)
         try:
             net = ipaddress.ip_network(subnet or EXIT_DEFAULTS['subnet'], strict=False)
         except ValueError:
@@ -206,6 +251,29 @@ fi
         if net.version != 4 or net.prefixlen != 24:
             return {'status': 'error',
                     'message': 'Transit subnet must be an IPv4 /24 (peers get the last octet)'}
+
+        if obfuscation and awg3 is None:
+            # 3.1 is the default transit set; a host whose kernel cannot take
+            # it silently keeps the 2.0 set instead of failing the install.
+            awg3 = self._module_supports_awg3(self._host_awg_module_version())
+        if obfuscation and awg3:
+            module = self._host_awg_module_version()
+            if not self._module_supports_awg3(module):
+                return {
+                    'status': 'error',
+                    'message': (
+                        'AmneziaWG 3.1 needs the amneziawg kernel module 3.0+ '
+                        f'(this host has {module or "no amneziawg module"}). '
+                        'The link would fall back to userspace amneziawg-go.'),
+                }
+
+        awg_params = None
+        if obfuscation:
+            awg_params = generate_transit_params(awg3=bool(awg3))
+            # Отказ по MTU - до установки Docker, подготовки хоста и удаления
+            # старого контейнера: unfeasible-бюджет не должен доходить до
+            # записи transit0.conf или перезапуска сервиса.
+            mtu_or_fail(transit_mtu(awg_params))
 
         results = []
         if not self.check_docker_installed():
@@ -259,19 +327,24 @@ fi
         self._wait_container_running(self.CONTAINER_NAME)
         results.append("Container started")
 
-        awg_params = None
-        if obfuscation:
-            wanted = {param_key for param_key, _ in TRANSIT_PARAM_KEYS}
-            awg_params = {k: v for k, v in generate_awg_params(use_ranges=False).items() if k in wanted}
-
         try:
             results.append("Configuring transit endpoint...")
             self._configure_exit_container(port, net, awg_params)
-            results.append("Transit endpoint configured ("
-                           + ("AmneziaWG obfuscation on" if awg_params else "plain WireGuard") + ")")
+            if awg_params:
+                label = ("AmneziaWG 3.1" if is_awg31_params(awg_params)
+                         else "AmneziaWG 2.0")
+            else:
+                label = "plain WireGuard"
+            results.append(f"Transit endpoint configured ({label} obfuscation on)")
             results.append("Starting transit service...")
-            self._upload_start_script(self.PROTOCOL)
+            self._upload_start_script(self.PROTOCOL, warp_ctx=warp_ctx)
             self._verify_interface_up(self.PROTOCOL)
+            backend = self.transit_backend()
+            results.append(f"Transit backend: {backend}")
+            if awg_params and is_awg31_params(awg_params) and backend != 'kernel':
+                raise RuntimeError(
+                    f'transit0 came up on the {backend} backend; AWG 3.1 requires '
+                    'the amneziawg kernel module')
             results.append("Transit service started")
         except RuntimeError:
             # Do not leave a running container with no working interface behind.
@@ -292,9 +365,21 @@ fi
             'subnet': str(net),
             'public_key': self._get_server_public_key(),
             'obfuscation': bool(awg_params),
+            'protocol_version': self._protocol_version(awg_params),
+            'backend': backend,
             'awg_params': awg_params or {},
             'log': results,
         }
+
+    def remove_container(self, protocol_type=None):
+        """Remove the transit container and its build context.
+
+        AWGManager.remove_container already targets exactly
+        /opt/amnezia/<container> (= /opt/amnezia/amnezia-exit). The transit
+        config and peer table live in /opt/amnezia/exit and stay, because a
+        reinstall restores the entry-node links from them.
+        """
+        return super().remove_container(self.PROTOCOL)
 
     # ===================== STATUS / INFO =====================
 
@@ -322,8 +407,57 @@ fi
             'port': port,
             'subnet': self._read_config_key(self.PROTOCOL, 'Subnet'),
             'obfuscation': (self._read_config_key(self.PROTOCOL, 'Obfuscation') or 'off') == 'on',
+            'protocol_version': self._protocol_version(params),
+            'mtu': mtu_or_fail(transit_mtu(params)),
             'awg_params': params,
         }
+
+    def apply_transit_params(self, awg3=False, obfuscation=True):
+        """Switch an installed exit between the WG / 2.0 / 3.1 parameter sets.
+
+        Regenerates only the obfuscation block of transit0.conf: the exit's
+        key pair, ListenPort, Address and every [Peer] (with its PSK) are
+        preserved, so no entry has to be re-linked and no client flow is
+        invalidated. The live apply goes through syncconf and falls back to
+        recreating the interface when the kernel refuses the change.
+        """
+        info = self.get_info()
+        if ((info.get('protocol_version') == '3.1') == bool(awg3)
+                and bool(info.get('obfuscation')) == bool(obfuscation)):
+            # Уже на запрошенном наборе: новые ключи не генерируем и интерфейс
+            # не трогаем, иначе каждый повторный вызов делал бы лишний rekey.
+            info['applied'] = 'unchanged'
+            info['backend'] = self.transit_backend()
+            return info
+        from managers.port_validation import canonical_port
+        port = canonical_port(
+            EXIT_DEFAULTS['port'] if info.get('port') is None else info.get('port'))
+        subnet = info.get('subnet') or EXIT_DEFAULTS['subnet']
+        net = ipaddress.ip_network(subnet, strict=False)
+        params = generate_transit_params(awg3=bool(awg3)) if obfuscation else None
+        if params and is_awg31_params(params):
+            module = self._host_awg_module_version()
+            if not self._module_supports_awg3(module):
+                raise RuntimeError(
+                    'AmneziaWG 3.1 needs the amneziawg kernel module 3.0+ '
+                    f'(this host has {module or "no amneziawg module"}); '
+                    'the transit would come up on userspace amneziawg-go')
+        self._configure_exit_container(port, net, params)
+        # The container config was rewritten behind the cached copy: drop it
+        # before reading the result, otherwise get_info() (and the record the
+        # caller persists) still reports the previous parameter set.
+        self._invalidate_config_cache(self.PROTOCOL)
+        applied = 'syncconf'
+        try:
+            self._sync_server_config(self.PROTOCOL)
+        except RuntimeError:
+            applied = 'recreate'
+            self._restart_container(self.PROTOCOL)
+        self._verify_interface_up(self.PROTOCOL)
+        result = self.get_info()
+        result['applied'] = applied
+        result['backend'] = self.transit_backend()
+        return result
 
     # ===================== PEERS =====================
 

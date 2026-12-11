@@ -1,8 +1,14 @@
 import asyncio
 import copy
 import unittest
+from unittest import mock
 
-from exit_link_service import ExitLinkError, ExitLinkService, peer_id_for
+from exit_link_service import (
+    ExitLinkError,
+    ExitLinkService,
+    _transit_mtu_or_fail,
+    peer_id_for,
+)
 from app import backfill_server_uids, find_server_by_uid, protocol_base
 
 AWG_PROTOCOLS = ('awg', 'awg2', 'awg3', 'awg_legacy')
@@ -36,6 +42,7 @@ class FakeAWG:
         self.events = events if events is not None else []
         self.mtu = '1376'
         self.ipv6 = ''
+        self.config_error = None        # _get_server_config raises this
         self.link_error = None
         self.status_sequence = None       # list of exit_link_status answers
         self.handshake_age = 3
@@ -50,6 +57,22 @@ class FakeAWG:
         self.restore_error = None
         self.conf_snapshot = None
         self.applied_link = None
+        self.module_version = '3.1.20260906'
+        self.backend = 'kernel'
+
+    def _host_awg_module_version(self):
+        return self.module_version
+
+    @staticmethod
+    def _module_supports_awg3(version):
+        try:
+            return int(str(version).split('.')[0]) >= 3
+        except (AttributeError, ValueError):
+            return False
+
+    def exit_link_backend(self, protocol):
+        self.calls.append(('exit_link_backend', protocol))
+        return self.backend
 
     def exit_prepare_keys(self, protocol):
         self.calls.append(('exit_prepare_keys', protocol))
@@ -60,6 +83,15 @@ class FakeAWG:
 
     def _get_subnet_ipv6_ip(self, protocol):
         return self.ipv6
+
+    def _get_server_config(self, protocol):
+        if self.config_error:
+            raise RuntimeError(self.config_error)
+        address = '10.8.1.1/24'
+        if self.ipv6:
+            address += ', ' + self.ipv6 + '/64'
+        return (f'[Interface]\nAddress = {address}\n'
+                f'ListenPort = 55424\n')
 
     def exit_link(self, protocol, link):
         self.calls.append(('exit_link', protocol, link))
@@ -113,6 +145,10 @@ class FakeAWG:
             raise RuntimeError(self.dns_error)
         return 'exit link up: 10.9.0.7/24 -> table 200'
 
+    def exit_update_params(self, protocol, awg_params):
+        self.calls.append(('exit_update_params', protocol, dict(awg_params)))
+        return {'applied': 'syncconf', 'backend': self.backend}
+
     def exit_unlink(self, protocol):
         self.calls.append(('exit_unlink', protocol))
         if self.fail_unlink:
@@ -130,6 +166,35 @@ class FakeExit:
         self.next_ip = '10.9.0.7'
         self.running = True
         self.running_error = None
+        self.mtu = 1420
+        self.protocol_version = None
+        self.awg_params = {}
+        self.exit_backend = 'kernel'
+
+    def get_info(self):
+        return {
+            'public_key': f'EXITPUB-{self.host}',
+            'port': '55520',
+            'subnet': '10.9.0.0/24',
+            'obfuscation': bool(self.awg_params),
+            'protocol_version': self.protocol_version,
+            'mtu': self.mtu,
+            'awg_params': dict(self.awg_params),
+        }
+
+    def apply_transit_params(self, awg3):
+        self.calls.append(('apply_transit_params', awg3))
+        if awg3:
+            self.awg_params = {'header_protection_key': 'KEY='}
+            self.protocol_version, self.mtu = '3.1', 1400
+        else:
+            self.awg_params = {'junk_packet_count': '12'}
+            self.protocol_version, self.mtu = '2.0', 1420
+        return self.get_info()
+
+    def transit_backend(self):
+        self.calls.append(('transit_backend',))
+        return self.exit_backend
 
     def add_peer(self, peer_id, name, public_key):
         self.calls.append(('add_peer', peer_id, name, public_key))
@@ -137,7 +202,9 @@ class FakeExit:
         if self.add_error:
             raise RuntimeError(self.add_error)
         return {'transit_ip': self.next_ip, 'psk': 'PSK', 'public_key': f'EXITPUB-{self.host}', 'port': '55520',
-                'subnet': '10.9.0.0/24', 'obfuscation': self.host == '203.0.113.9', 'awg_params': {}}
+                'subnet': '10.9.0.0/24', 'obfuscation': self.host == '203.0.113.9',
+                'awg_params': dict(self.awg_params), 'mtu': self.mtu,
+                'protocol_version': self.protocol_version}
 
     def remove_peer(self, public_key=None, peer_id=None):
         self.calls.append(('remove_peer', public_key, peer_id))
@@ -268,6 +335,78 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 'exit_self')
         self.assertEqual(h.exit().calls, [])
 
+    AWG31_PARAMS = {
+        'junk_packet_count': '6', 'junk_packet_min_size': '10', 'junk_packet_max_size': '40',
+        'init_packet_junk_size': '20', 'response_packet_junk_size': '20',
+        'init_packet_magic_header': '1', 'response_packet_magic_header': '2',
+        'underload_packet_magic_header': '3', 'transport_packet_magic_header': '4',
+        'cookie_reply_packet_junk_size': '12', 'transport_packet_junk_size': '12',
+        'header_protection_key': 'HPK', 'content_padding_addition': '8-24',
+        'random_trailers': 'on', 'disable_cookies': 'on',
+        'i1': '<r 2><b 0x85>',
+    }
+
+    def _awg31_exit(self, h, mtu=1400):
+        rec = h.data['servers'][2]['protocols']['exit']
+        rec.update({'obfuscation': True, 'awg_params': dict(self.AWG31_PARAMS), 'mtu': mtu})
+        exit_node = h.exit('203.0.113.9')
+        exit_node.awg_params = dict(self.AWG31_PARAMS)
+        exit_node.mtu = mtu
+        exit_node.protocol_version = '3.1'
+        return exit_node
+
+    def test_awg31_exit_links_on_the_kernel_backend(self):
+        h = Harness()
+        self._awg31_exit(h)
+        h.awg().mtu = '1400'
+        result = run(h.service.link(0, 'awg2', 'exit-b'))
+
+        self.assertEqual(result['status'], 'success')
+        link = h.awg().applied_link
+        self.assertEqual(link['protocol_version'], '3.1')
+        self.assertEqual(link['mtu'], 1400)
+        self.assertEqual(link['awg_params']['header_protection_key'], 'HPK')
+        saved = h.record()['exit_link']
+        self.assertEqual(saved['backend'], 'kernel')
+        self.assertEqual(saved['protocol_version'], '3.1')
+        self.assertEqual(saved['mtu'], 1400)
+        self.assertTrue(any('Backend: entry=kernel exit=kernel' in line for line in result['log']))
+
+    def test_awg31_exit_downgrades_for_a_pre_3_entry_module(self):
+        h = Harness()
+        exit_node = self._awg31_exit(h)
+        h.awg().module_version = '1.0.20240301'
+
+        result = run(h.service.link(0, 'awg2', 'exit-b'))
+
+        self.assertEqual(result['status'], 'success')
+        self.assertIn('exit_awg3_downgraded', result.get('warnings', []))
+        # выход переведён на 2.0 целиком, пир создан уже на 2.0-наборе
+        self.assertIn(('apply_transit_params', False), exit_node.calls)
+        applied = h.awg().applied_link or {}
+        self.assertEqual(applied.get('protocol_version'), '2.0')
+        self.assertNotIn('header_protection_key', applied.get('awg_params') or {})
+
+    def test_awg31_exit_refuses_the_userspace_backend(self):
+        h = Harness()
+        self._awg31_exit(h)
+        h.awg().mtu = '1400'
+        h.awg().backend = 'userspace'
+        with self.assertRaises(ExitLinkError) as ctx:
+            run(h.service.link(0, 'awg2', 'exit-b'))
+        self.assertEqual(ctx.exception.code, 'exit_awg3_userspace')
+        self.assertIn(('exit_unlink', 'awg2'), h.awg().calls)
+        self.assertNotIn('exit_link', h.record())
+
+    def test_awg31_exit_mtu_is_the_link_ceiling(self):
+        h = Harness()
+        self._awg31_exit(h)
+        h.awg().mtu = '1420'
+        with self.assertRaises(ExitLinkError) as ctx:
+            run(h.service.link(0, 'awg2', 'exit-b'))
+        self.assertEqual(ctx.exception.code, 'exit_mtu_too_big')
+        self.assertIn('1400', str(ctx.exception))
+
     def test_add_peer_failure_leaves_everything_untouched(self):
         h = Harness()
         h.exit().add_error = 'exit down'
@@ -321,10 +460,27 @@ class LinkTests(unittest.TestCase):
         result = run(h.service.link(0, 'awg2', 'exit-a', force=True))
         self.assertEqual(result['status'], 'success')
 
-    def test_ipv6_instances_are_flagged(self):
+    def test_ipv6_instance_is_refused_before_touching_the_exit(self):
+        # The exit node publishes only IPv4, so a dual-stack entry would send
+        # IPv6 into a black hole. Refuse at any peer count, with no side effect.
         h = Harness()
         h.awg().ipv6 = 'fd42:8:1::1'
-        self.assertTrue(run(h.service.link(0, 'awg2', 'exit-a'))['ipv6_refused'])
+        with self.assertRaises(ExitLinkError) as ctx:
+            run(h.service.link(0, 'awg2', 'exit-a'))
+        self.assertEqual(ctx.exception.code, 'exit_link_ipv6')
+        self.assertEqual(h.exit().calls, [])
+        self.assertFalse((h.record().get('exit_link') or {}).get('exit_uid'))
+
+    def test_unreadable_config_is_refused_instead_of_assuming_ipv4(self):
+        # A dead SSH link must not look like "IPv6 is absent": linking an
+        # instance whose config cannot be read would silently blackhole IPv6.
+        h = Harness()
+        h.awg().config_error = 'ssh down'
+        with self.assertRaises(ExitLinkError) as ctx:
+            run(h.service.link(0, 'awg2', 'exit-a'))
+        self.assertEqual(ctx.exception.code, 'state_unreadable')
+        self.assertEqual(h.exit().calls, [])
+        self.assertFalse((h.record().get('exit_link') or {}).get('exit_uid'))
 
     def test_switching_exits_drops_the_old_peer_only_after_the_new_link_is_confirmed(self):
         h = Harness()
@@ -636,6 +792,58 @@ class UnlinkAndLifecycleTests(unittest.TestCase):
 
     def test_peer_id_format(self):
         self.assertEqual(peer_id_for('abc', 'awg2'), 'abc:awg2')
+
+    # ----- exit DNS vs Smart Route split -----
+
+    def test_dns_via_exit_is_refused_while_smart_route_owns_the_dns(self):
+        h = self.linked()
+        h.data['servers'][1]['protocols']['dns'] = {'installed': True}
+        h.record()['exit_link']['smart_route'] = True
+        with self.assertRaises(ExitLinkError) as ctx:
+            run(h.service.set_dns_via_exit(0, 'awg2', True))
+        self.assertEqual(ctx.exception.code, 'dns_via_exit_conflicts_split')
+        self.assertEqual(ctx.exception.status_code, 409)
+        # Turning it off is always allowed.
+        run(h.service.set_dns_via_exit(0, 'awg2', False))
+        self.assertFalse(h.record()['exit_link']['dns_via_exit'])
+
+    def test_relink_refuses_an_explicit_dns_request_on_a_split_instance(self):
+        h = self.linked()
+        h.data['servers'][1]['protocols']['dns'] = {'installed': True}
+        h.record()['exit_link']['smart_route'] = True
+        with self.assertRaises(ExitLinkError) as ctx:
+            run(h.service.link(0, 'awg2', 'exit-a', dns_via_exit=True))
+        self.assertEqual(ctx.exception.code, 'dns_via_exit_conflicts_split')
+
+    def test_relink_drops_an_inherited_dns_flag_on_a_split_instance(self):
+        h = self.linked()
+        h.data['servers'][1]['protocols']['dns'] = {'installed': True}
+        h.record()['exit_link']['dns_via_exit'] = True
+        h.record()['exit_link']['smart_route'] = True
+        result = run(h.service.relink_entry(0, 'awg2'))
+        self.assertIn('dns_via_exit_disabled_for_smart_route', result['warnings'])
+        self.assertFalse(h.record()['exit_link']['dns_via_exit'])
+
+
+class TransitMtuGateTests(unittest.TestCase):
+    """The link gate must fail instead of substituting a made-up ceiling."""
+
+    UNFEASIBLE = {'feasible': False, 'mtu': None, 'link': 1370,
+                  'link_known': True, 'overhead': 96, 'deficit': 6,
+                  'suggestions': ['lower padding']}
+
+    def test_unfeasible_formula_becomes_an_exit_link_error(self):
+        with mock.patch('exit_link_service.transit_mtu',
+                        return_value=self.UNFEASIBLE):
+            with self.assertRaises(ExitLinkError) as ctx:
+                _transit_mtu_or_fail({})
+        self.assertEqual(ctx.exception.code, 'exit_mtu_unfeasible')
+        self.assertIn('deficit=6', str(ctx.exception))
+
+    def test_feasible_formula_returns_the_mtu(self):
+        with mock.patch('exit_link_service.transit_mtu',
+                        return_value={'feasible': True, 'mtu': 1400}):
+            self.assertEqual(_transit_mtu_or_fail({}), 1400)
 
 
 if __name__ == '__main__':

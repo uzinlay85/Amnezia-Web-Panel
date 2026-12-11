@@ -102,6 +102,8 @@ class ConnectionService:
         manager_call,
         generate_vpn_link,
         protocol_public_endpoint=None,
+        finalize_peer=None,
+        config_payloads=None,
     ):
         self.load_data = load_data
         self.save_data = save_data
@@ -114,6 +116,11 @@ class ConnectionService:
         # address and the instance's listen port, as it always was.
         self.protocol_public_endpoint = protocol_public_endpoint or (
             lambda server, protocol: (server.get('host', ''), None))
+        # Deletion needs the admin finalization path (last counter read, traffic
+        # commit, tombstone). Injected by app.py; a service without it cannot
+        # delete safely and says so instead of dropping an owner silently.
+        self.finalize_peer = finalize_peer
+        self.config_payloads = config_payloads
         self._provision_locks = defaultdict(asyncio.Lock)
         self._rate_events = defaultdict(list)
 
@@ -123,7 +130,7 @@ class ConnectionService:
         user = self._get_eligible_user(data, user_id)
         self._validate_channel(settings, source)
         user_connections = self._user_connections(data, user['id'])
-        max_connections = int(settings.get('max_connections_per_user', 5))
+        max_connections = self._effective_max_connections(user, settings)
         remaining = max(0, max_connections - len(user_connections))
         allowed_bases = sanitize_allowed_protocols(settings.get('allowed_protocols'))
         servers = []
@@ -144,6 +151,7 @@ class ConnectionService:
         return {
             'enabled': True,
             'max_connections_per_user': max_connections,
+            'connections_count': len(user_connections),
             'remaining_connections': remaining,
             'servers': servers,
         }
@@ -211,7 +219,11 @@ class ConnectionService:
                 response = {'status': 'success', 'connection': conn}
                 if result.get('config'):
                     response['config'] = result['config']
-                    response['vpn_link'] = self.generate_vpn_link(result['config'])
+                    if self.config_payloads is not None:
+                        response.update(self.config_payloads(
+                            result['config'], server, protocol, client_name=clean_name))
+                    else:
+                        response['vpn_link'] = self.generate_vpn_link(result['config'])
                 return response
             except Exception:
                 if remote_client_id:
@@ -225,31 +237,59 @@ class ConnectionService:
 
     @serialize_peer_lifecycle
     async def delete_user_connection(self, user_id, connection_id, source):
+        if self.finalize_peer is None:
+            # A service built without the finalization path must not remove an
+            # owner: that is exactly the regression this guard exists for.
+            error = SelfServiceError('Self-service deletion is not configured', status_code=503)
+            error.code = 'self_service_unavailable'
+            raise error
         data = self.load_data()
         settings = self._settings(data)
         self._check_rate_limit(user_id, source, settings)
         self._record_rate_event(user_id, source)
         self._validate_channel(settings, source)
-        self._get_eligible_user(data, user_id)
+        user = self._get_eligible_user(data, user_id)
+        self._reject_read_only_role(user)
         conn = self._get_connection(data, user_id, connection_id)
         server_id = conn.get('server_id')
         protocol = conn.get('protocol')
         lock = self._provision_locks[(server_id, protocol)]
         async with lock:
+            # Ownership and channel are re-checked on a fresh snapshot, then the
+            # data lock is released: finalization does SSH first and only then
+            # commits under its own lock. Holding DATA_LOCK over SSH is exactly
+            # what must not happen.
             async with self.data_lock:
                 data = self.load_data()
                 settings = self._settings(data)
                 self._validate_channel(settings, source)
-                self._get_eligible_user(data, user_id)
+                user = self._get_eligible_user(data, user_id)
+                self._reject_read_only_role(user)
                 conn = self._get_connection(data, user_id, connection_id)
                 if conn.get('created_by') != 'self_service':
-                    raise SelfServiceError('Only self-service connections can be deleted', status_code=403, forbidden=True)
-                # Keeping an owner is mandatory until stopped-peer counters can
-                # be durably settled. Disabling metadata is not such a receipt.
-                from peer_accounting import FINALIZATION_MESSAGE
-                error = SelfServiceError(FINALIZATION_MESSAGE, status_code=409)
-                error.code = 'traffic_finalization_required'
-                raise error
+                    raise SelfServiceError('Only self-service connections can be deleted',
+                                           status_code=403, forbidden=True)
+                servers = data.get('servers', [])
+                if not isinstance(server_id, int) or not 0 <= server_id < len(servers):
+                    error = SelfServiceError('Server not found', status_code=404)
+                    error.code = 'server_not_found'
+                    raise error
+                server = servers[server_id]
+
+            # Deletion lowers the connection count, so max_connections does not
+            # apply. Forced removal stays admin-only: allow_unverified=False.
+            # owner_user_id keeps the finalization on this user's own row even
+            # if the same physical peer were linked to several users.
+            return await self.finalize_peer(
+                server,
+                conn.get('protocol'),
+                conn.get('client_id'),
+                actor=user_id,
+                kind='self_service_peer_remove',
+                server_id=server_id,
+                allow_unverified=False,
+                owner_user_id=user_id,
+            )
 
     def _settings(self, data):
         settings = dict(DEFAULT_SELF_SERVICE_SETTINGS)
@@ -288,11 +328,32 @@ class ConnectionService:
             raise SelfServiceError('User quota is exhausted', status_code=403, forbidden=True)
         return user
 
+    @staticmethod
+    def _reject_read_only_role(user):
+        """Support is a read-only panel role: no self-service mutations.
+
+        Enforced in the service, not only in the HTTP middleware, because the
+        same create/delete path is reachable from the Telegram bot.
+        """
+        if (user or {}).get('role') == 'support':
+            raise SelfServiceError('Support is read-only', status_code=403,
+                                   forbidden=True)
+
+    def _effective_max_connections(self, user, settings):
+        try:
+            user_limit = max(0, min(100, int(user.get('max_connections') or 0)))
+        except (TypeError, ValueError, OverflowError):
+            user_limit = 0
+        if user_limit > 0:
+            return user_limit
+        return max(0, min(100, int(settings.get('max_connections_per_user', 5))))
+
     def _validate_create_request(self, data, settings, user_id, server_id, protocol, name, source):
         self._validate_channel(settings, source)
         user = self._get_eligible_user(data, user_id)
+        self._reject_read_only_role(user)
         user_connections = self._user_connections(data, user_id)
-        max_connections = int(settings.get('max_connections_per_user', 5))
+        max_connections = self._effective_max_connections(user, settings)
         if len(user_connections) >= max_connections:
             raise SelfServiceError('Maximum self-service connections reached', status_code=403, forbidden=True)
         if any(c.get('name') == name for c in user_connections):
@@ -333,7 +394,9 @@ class ConnectionService:
             None,
         )
         if not conn:
-            raise SelfServiceError('Connection not found', status_code=404)
+            error = SelfServiceError('Connection not found', status_code=404)
+            error.code = 'connection_not_found'
+            raise error
         return conn
 
     def _check_rate_limit(self, user_id, source, settings):

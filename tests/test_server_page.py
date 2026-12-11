@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -9,6 +11,59 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def read(*parts):
     with open(os.path.join(ROOT, *parts), encoding='utf-8') as f:
         return f.read()
+
+
+class ClientConfigEditorTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required')
+    def test_save_visibility_and_read_only_state_after_loading_config(self):
+        page = read('templates', 'server.html')
+        protocols = re.search(r'const AWG_PROTOCOLS = .*?;', page).group()
+        proto_base = re.search(r'function protoBase\(.*?\n    \}', page, re.S).group()
+        editor = re.search(r'async function showConnectionConfig\(.*?\n    \}', page, re.S).group()
+        filename = re.search(r'function configDownloadStem\(.*?\n    \}', page, re.S).group()
+        script = protocols + proto_base + filename + editor + '''
+const SERVER_ID = 1;
+let currentConfigClientId, currentConfig, currentConfigName, currentVpnLink;
+let configLoads = 0;
+const fields = new Map();
+const document = {
+  getElementById(id) {
+    if (!fields.has(id)) fields.set(id, {style: {}});
+    return fields.get(id);
+  },
+  querySelectorAll() { return [{style: {}}, {style: {}}, {style: {}}]; },
+};
+const _ = key => key;
+const apiCall = async () => { configLoads++; return {config: 'test config'}; };
+const generateQR = () => {};
+const switchConfigTab = () => {};
+const openModal = () => {};
+const showToast = (message, kind) => { if (kind === 'error') throw new Error(message); };
+
+(async () => {
+  const states = [];
+  for (const [proto, hasKey] of [
+    ['awg3', true], ['awg3__2', true], ['awg3', false],
+    ['wireguard', true], ['xray', true],
+  ]) {
+    document.getElementById('connProtoSelect').value = proto;
+    const before = configLoads;
+    await showConnectionConfig('test-peer', 'Test peer', hasKey);
+    states.push([
+      document.getElementById('saveConnConfigBtn').style.display,
+      document.getElementById('configText').readOnly,
+      configLoads - before,
+    ]);
+  }
+  console.log(JSON.stringify(states));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            ['', False, 1], ['', False, 1], ['none', True, 0],
+            ['', False, 1], ['none', True, 1],
+        ])
 
 
 class PublicEndpointPortCheckTests(unittest.TestCase):
@@ -150,7 +205,8 @@ class ExitNodeUiWiringTests(unittest.TestCase):
     def test_translations_carry_every_ui_key_in_all_languages(self):
         keys = set(re.findall(r"_\('(exit_[a-z0-9_]+)'\)", self.page))
         keys |= set(re.findall(r"\{\{ _\('(exit_[a-z0-9_]+)'\) \}\}", self.page))
-        keys |= {'exit_dns_disabled_no_dns'}   # rendered through _(w) from the API warnings
+        keys |= {'exit_dns_disabled_no_dns',
+                 'dns_via_exit_disabled_for_smart_route'}  # rendered through _(w) from the API warnings
         self.assertGreater(len(keys), 20)
         for lang in ('en', 'ru', 'fr', 'fa', 'zh'):
             data = json.loads(read('translations', f'{lang}.json'))
@@ -216,6 +272,70 @@ class RknBlockUiWiringTests(unittest.TestCase):
     def test_card_not_shown_via_container_status(self):
         self.assertIn("if (app.proto === 'rknblock') return;", self.page)
 
+    def test_rknblock_and_torrent_guard_tiles_match_exit_node(self):
+        # Обе плитки получают тот же квадратный фон, что у Exit Node.
+        css = read('static', 'css', 'style.css')
+        gradient = ('linear-gradient(135deg, rgb(145 0 255 / 31%), '
+                    'rgba(234, 179, 8, 0.1))')
+        start = css.index('.protocol-rknblock .protocol-icon,')
+        block = css[start:css.index('}', start)]
+        self.assertIn('.tp-grid-card .protocol-icon', block)
+        self.assertIn(gradient, block)
+        # Форма — общая для всех иконок: квадрат 56x56 со скруглением.
+        self.assertIn('.protocol-icon {\n'
+                      '    width: 56px;\n'
+                      '    height: 56px;\n'
+                      '    border-radius: var(--radius-md);', css)
+        # Exit Node — эталон, его правило не тронуто.
+        self.assertIn('.protocol-exit .protocol-icon {\n'
+                      '    background: linear-gradient(135deg, rgba(249, 115, 22, 0.2), '
+                      'rgba(234, 179, 8, 0.1));', css)
+
+
+
+class ProtocolUninstallAccountingUiTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required')
+    def test_blocking_records_offer_verified_archive_retry(self):
+        page = read('templates', 'server.html')
+        match = re.search(r'async function uninstallProtocol\(.*?\n    \}', page, re.S)
+        self.assertIsNotNone(match)
+        script = '''
+const calls = [], confirmations = [], toasts = [];
+const SERVER_ID = 7;
+const _ = key => key === 'uninstall_archive_confirm' ? 'Archive {name}: {ids}?' : key;
+const getProtoTitle = () => 'Xray';
+const protoBase = proto => proto.split('__')[0];
+const showToast = (message, kind) => toasts.push([message, kind]);
+const setTimeout = () => {};
+const window = {};
+const confirm = message => { confirmations.push(message); return true; };
+const apiCall = async (url, method, body) => {
+  calls.push(url);
+  if (calls.length === 1) {
+    const error = new Error('blocked');
+    error.payload = {code: 'traffic_finalization_required', blocking: [
+      {connection_id: 'xray-link-0', client_id: 'peer-0'}
+    ]};
+    throw error;
+  }
+  return {status: 'success', archived: 1};
+};
+''' + match.group() + '''
+uninstallProtocol('xray').then(() => {
+  console.log(JSON.stringify({calls, confirmations, toasts}));
+}).catch(error => { console.error(error); process.exitCode = 1; });
+'''
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout)
+        self.assertEqual(output['calls'], [
+            '/api/servers/7/uninstall',
+            '/api/servers/7/uninstall?archive_blocking=true',
+        ])
+        self.assertEqual(len(output['confirmations']), 2)
+        self.assertIn('xray-link-0', output['confirmations'][1])
+        self.assertIn('peer-0', output['confirmations'][1])
+        self.assertIn(['uninstall_archived', 'success'], output['toasts'])
 
 
 class SmartRouteUiWiringTests(unittest.TestCase):
@@ -240,6 +360,87 @@ class SmartRouteUiWiringTests(unittest.TestCase):
         self.assertIn('smartroute/status', self.page)
         self.assertIn('smart_route_lost', self.page)
 
+    def test_exit_node_button_shows_the_split_mark(self):
+        # The mode has to be readable next to the node name without opening
+        # the modal, so the mark is rendered inside the exit-node button.
+        idx = self.page.index("const exitBtn = AWG_PROTOCOLS.includes(protoBase(proto))")
+        button = self.page[idx:idx + 600]
+        self.assertIn('exit-link-btn', button)
+        self.assertIn('smartRouteMark(info.exit_link)', button)
+        self.assertIn('function smartRouteMark(', self.page)
+        self.assertIn('function smartRouteMarkState(', self.page)
+        # The probe must never be a gate for the grid: its answer is applied
+        # in its own task, and the marks are repainted there.
+        self.assertNotIn('smartRouteStatus = await smartRouteProbe;', self.page)
+        self.assertIn("ProbeQueue.background('smartroute'", self.page)
+        self.assertIn('refreshExitMarks();', self.page)
+        self.assertIn('refreshExitMark(currentExitLinkProto, state);', self.page)
+        self.assertIn('smart_route_lost = true;', self.page)
+
+    def test_lost_mark_wins_over_off(self):
+        # Uninstall writes smart_route=false + smart_route_lost=true; the
+        # warning must still appear, not disappear with the "off" state.
+        fn = self.page[self.page.index('function smartRouteMarkState('):]
+        fn = fn[:fn.index('\n    }')]
+        self.assertLess(fn.index('smart_route_lost'), fn.index('!link.smart_route'))
+
+    def test_split_mark_translations_in_all_languages(self):
+        # The hint key is built dynamically, so the generic scanner cannot see
+        # it: verify the exact keys and their placeholder here.
+        keys = {f'smartroute_mark_{state}{suffix}'
+                for state in ('on', 'paused', 'lost') for suffix in ('', '_hint')}
+        self.assertIn('smartroute_mark_${state}_hint', self.page)
+        for lang in ('en', 'ru', 'fr', 'fa', 'zh'):
+            data = json.loads(read('translations', f'{lang}.json'))
+            missing = sorted(k for k in keys if k not in data)
+            self.assertEqual(missing, [], f'{lang}: {missing}')
+            for state in ('on', 'paused', 'lost'):
+                self.assertIn('{name}', data[f'smartroute_mark_{state}_hint'], f'{lang}: {state}')
+
+    def test_split_mark_styles_defined(self):
+        css = read('static', 'css', 'style.css')
+        for cls in ('.sr-mark {', '.sr-mark--on', '.sr-mark--paused', '.sr-mark--lost'):
+            self.assertIn(cls, css)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required')
+    def test_split_mark_state_matrix(self):
+        state_fn = re.search(r'    function smartRouteMarkState\(link\) \{.*?\n    \}', self.page, re.S).group()
+        mark_fn = re.search(r'    function smartRouteMark\(link\) \{.*?\n    \}', self.page, re.S).group()
+        script = '''
+const _ = key => 'hint:' + key + ':{name}';
+const escapeHtml = value => String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+let smartRouteStatus = null;
+''' + state_fn + mark_fn + '''
+const out = [];
+const push = (link, status) => {
+  smartRouteStatus = status;
+  const state = smartRouteMarkState(link);
+  out.push([state, smartRouteMark(link)]);
+};
+const installed = {installed: true, enabled: true};
+push({}, installed);
+push({smart_route: false}, installed);
+push({smart_route: true, exit_name: 'GARAGE'}, installed);
+push({smart_route: true, exit_name: 'GARAGE'}, {installed: true, enabled: false});
+push({smart_route: true, exit_name: 'GARAGE'}, null);
+push({smart_route: true, smart_route_lost: true, exit_name: 'GARAGE'}, installed);
+push({smart_route: false, smart_route_lost: true, exit_name: 'GARAGE'}, installed);
+console.log(JSON.stringify(out));
+'''
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual([row[0] for row in out],
+                         [None, None, 'on', 'paused', 'lost', 'lost', 'lost'])
+        self.assertEqual(out[0][1], '')
+        self.assertEqual(out[1][1], '')
+        self.assertIn('sr-mark--on', out[2][1])
+        self.assertIn('title="hint:smartroute_mark_on_hint:GARAGE"', out[2][1])
+        self.assertIn('sr-mark--paused', out[3][1])
+        self.assertIn('sr-mark--lost', out[4][1])
+        self.assertIn('sr-mark--lost', out[5][1])
+        self.assertIn('sr-mark--lost', out[6][1])
+
     def test_translations_carry_smartroute_keys_in_all_languages(self):
         keys = set(re.findall(r"_\('(smartroute_[a-z0-9_]+)'\)", self.page))
         keys |= set(re.findall(r"\{\{ _\('(smartroute_[a-z0-9_]+)'\) \}\}", self.page))
@@ -259,6 +460,33 @@ class SmartRouteUiWiringTests(unittest.TestCase):
         self.assertIn('smartroute-toggle-btn', self.page)
         # the card must not be shown via the container-status path
         self.assertIn("if (app.proto === 'smartroute') return;", self.page)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required')
+    def test_smartroute_updated_time_is_compact_and_on_a_new_line(self):
+        match = re.search(r'function formatSmartRouteTime\(ts\) \{.*?\n    \}', self.page, re.S)
+        self.assertIsNotNone(match, 'Smart Route timestamp formatter is missing')
+        script = match.group() + '''
+console.log(JSON.stringify([
+  formatSmartRouteTime('2026-11-10T14:00:18'),
+  formatSmartRouteTime('2026-11-10 14:00:18'),
+  formatSmartRouteTime('unknown'),
+  formatSmartRouteTime('')
+]));
+'''
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            '10-11-2026 14:00:18', '10-11-2026 14:00:18', 'unknown', ''])
+        # Card: the <br> keeps "Updated" on its own line (f26e816 regression
+        # pin); whitespace around it is layout detail, so match it loosely.
+        self.assertRegex(
+            self.page,
+            r"\$\{_\('smartroute_updated'\)\}:\s*<br>\$\{escapeHtml\(formatSmartRouteTime\(host\.updated_at\)\)\}")
+        # Modal: raw ISO next_update is formatted with the same helper, so the
+        # dialog never shows two different date formats at once.
+        self.assertIn(
+            "${_('smartroute_next_update')}: ${escapeHtml(formatSmartRouteTime(host.next_update))}",
+            self.page)
 
     def test_card_dns_pair_inputs(self):
         self.assertIn('id="smartroute-direct-dns"', self.page)

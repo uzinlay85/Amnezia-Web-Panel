@@ -93,9 +93,12 @@ class MarketplaceBrowserTests(unittest.TestCase):
     def test_rkn_card_reload_outage_recovery_and_request_races(self):
         from playwright.sync_api import sync_playwright
         source = (ROOT / 'templates/server.html').read_text(encoding='utf-8')
-        functions = []
+        icons = re.findall(r'    const HEADER_BADGE_ICONS = \{.*?\n    \};', source, re.S)
+        self.assertEqual(len(icons), 1, 'use the actual header badge dependency')
+        functions = [icons[0]]
         for name in ('renderMarketplace', 'applyInstalledAppsVisibility', 'loadRknBlock',
-                     'renderRknBlockCard', 'checkServer', 'installRknBlock', 'uninstallRknBlock'):
+                     'renderRknBlockCard', 'headerStatusBadge', 'checkServer',
+                     'installRknBlock', 'uninstallRknBlock'):
             match = re.search(r'    (?:async )?function ' + name + r'\([^)]*\) \{.*?\n    \}', source, re.S)
             self.assertIsNotNone(match, name)
             functions.append(match[0])
@@ -109,18 +112,33 @@ class MarketplaceBrowserTests(unittest.TestCase):
             <div id="installLog"></div><div id="installProgressFill"></div>'''
         prelude = '''
 const SERVER_ID=0, calls=[], pending=[];
+let checkFailure=false, dockerInstalled=true;
 let rknBlockStatus={installed:true,available:false,agent_state:'unknown',running:false,healthy:false}, rknBlockLoadId=0, rknBlockBusy=false;
-let smartRouteStatus=null, currentProtocolStatus={}, installedAppsLoading=false;
+let smartRouteStatus=null, smartRoutePending=false, currentProtocolStatus={}, installedAppsLoading=false;
+const SMARTROUTE_RECORDED=false;
+let warpStatus=null;
+function warpIsInstalled() { return false; }
 const MARKETPLACE_APPS=[{proto:'rknblock',category:'security',title:'RKN Block',descKey:'description',icon:''}];
 const MARKETPLACE_CATEGORIES=[{id:'security',titleKey:'security',icon:''}];
 document.body.dataset.serverUid='fixture-node';
 const _=key=>key, escapeHtml=value=>String(value), protoDomKey=value=>value, protoBase=value=>value.split('__')[0], protoInstance=()=>1;
 const isMultiInstanceBase=()=>false, isAppInstalled=()=>false, orderedProtocolEntries=()=>[], baseInstalled=()=>false;
 const applyCustomTitles=()=>{},renderSmartRouteCard=()=>{},showToast=()=>{},openModal=()=>{},closeModal=()=>{},hideConnectionsSection=()=>{};
+const refreshExitMarks=()=>{};
+// The store flow hands installs to the shared progress modal; in this harness
+// it simply refreshes the card from the (stubbed) API.
+function renderInstallOpProgress(opId, flow) { calls.push(['op', flow, opId]); rknBlockBusy = false; loadRknBlock(); }
 const setInstalledAppsLoading=()=>{},updateStatusCounts=()=>{},loadSmartRouteStatus=async()=>null;
+// Страница ставит хостовые пробы в очередь: в harness они не исполняются,
+// но факт постановки фиксируется, чтобы регрессия «карточки не обновляются»
+// не прошла незамеченной.
+const ProbeQueue={keys:[],critical:()=>Promise.resolve(),background:(key)=>{ProbeQueue.keys.push(key);return Promise.resolve();},refresh:()=>Promise.resolve(),settleCritical:()=>{}};
 window.confirm=()=>true;
 const apiCall=(url,method='GET')=>{calls.push({url,method});
- if(method==='POST')return Promise.resolve({connection:'ok',protocols:{}});
+ if(method==='POST') {
+  if(url.endsWith('/check') && checkFailure)return Promise.reject(new Error('SSH down'));
+  return Promise.resolve({operation_id:'op-test',connection:'ok',docker_installed:dockerInstalled,protocols:{}});
+ }
  return new Promise((resolve,reject)=>pending.push({resolve,reject}));};
 '''
         healthy = dict(installed=True, available=True, server_uid='fixture-node', running=True, healthy=True,
@@ -140,8 +158,21 @@ const apiCall=(url,method='GET')=>{calls.push({url,method});
                         page.evaluate('applyInstalledAppsVisibility(); renderMarketplace()')
                         self.assertTrue(page.locator('#proto-rknblock').is_visible())
                         page.evaluate('checkServer()')
+                        # Каждая обычная проверка снова наполняет хостовые
+                        # карточки — теперь через очередь (ProbeQueue), а не
+                        # напрямую: harness проверяет именно постановку в очередь.
+                        self.assertEqual(
+                            page.evaluate('ProbeQueue.keys'), ['warp', 'rkn', 'smartroute'])
+                        # Очередь в harness не исполняет задачи: проба RKN
+                        # ставится здесь руками, как это делает страница.
+                        page.evaluate('() => { loadRknBlock(); }')
                         self.assertEqual(page.evaluate('pending.length'), 1)
-                        self.assertIn('server_uid=fixture-node', page.evaluate('calls[0].url'))
+                        self.assertIn('server_uid=fixture-node',
+                                      page.evaluate('calls[calls.length - 1].url'))
+                        self.assertEqual(page.locator('#statusBadges .badge-success').count(), 2)
+                        self.assertEqual(page.locator('#statusBadges svg[aria-hidden="true"]').count(), 2)
+                        self.assertIn('ssh_ok', page.locator('#statusBadges').inner_text())
+                        self.assertIn('docker_ok', page.locator('#statusBadges').inner_text())
                         page.evaluate('data => pending.shift().resolve(data)', healthy)
                         page.wait_for_function("document.getElementById('rknblock-status').textContent.includes('rknblock_state_on')")
                         page.evaluate('() => {loadRknBlock();}')
@@ -169,7 +200,33 @@ const apiCall=(url,method='GET')=>{calls.push({url,method});
                         page.wait_for_function('rknBlockStatus.installed === true && rknBlockStatus.available === true')
                         self.assertTrue(page.locator('#proto-rknblock').is_visible())
                         self.assertTrue(page.locator('#marketplaceContent button').is_disabled())
-                        self.assertEqual(page.evaluate("calls.filter(c=>c.url.includes('/rknblock/install')).length"), 1)
+                        self.assertEqual(page.evaluate("calls.filter(c=>typeof c.url === 'string' && c.url.includes('/rknblock/install')).length"), 1)
+
+                        # A failed server check must replace stale green badges,
+                        # while the installed RKN card survives its SSH outage.
+                        page.evaluate('() => {pending.length=0; checkFailure=true; return checkServer();}')
+                        self.assertEqual(page.locator('#statusBadges .badge-success').count(), 0)
+                        self.assertIn('server_connection_error', page.locator('#statusBadges .badge-danger').inner_text())
+                        self.assertEqual(page.locator('#statusBadges .badge-danger svg').count(), 1)
+                        # P4: the RKN probe is queued after /check now, so it
+                        # is started explicitly here before driving its outage.
+                        page.evaluate('() => { loadRknBlock(); }')
+                        page.evaluate("pending.shift().reject(new Error('SSH down'))")
+                        page.wait_for_function('rknBlockStatus.available === false')
+                        self.assertTrue(page.locator('#proto-rknblock').is_visible())
+                        self.assertTrue(page.locator('#marketplaceContent button').is_disabled())
+                        page.evaluate('() => {checkFailure=false; dockerInstalled=false; return checkServer();}')
+                        self.assertEqual(page.locator('#statusBadges .badge-success').count(), 1)
+                        self.assertIn('docker_not_installed', page.locator('#statusBadges .badge-warn').inner_text())
+                        page.evaluate('() => { loadRknBlock(); }')
+                        page.evaluate('data => pending.shift().resolve(data)', healthy)
+                        page.wait_for_function('rknBlockStatus.available === true')
+                        page.evaluate('() => {dockerInstalled=true; return checkServer();}')
+                        self.assertEqual(page.locator('#statusBadges .badge-success').count(), 2)
+                        self.assertEqual(page.locator('#statusBadges .badge-danger').count(), 0)
+                        page.evaluate('() => { loadRknBlock(); }')
+                        page.evaluate('data => pending.shift().resolve(data)', healthy)
+                        page.wait_for_function('rknBlockStatus.available === true')
                         page.close()
             finally:
                 browser.close()

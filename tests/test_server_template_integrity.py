@@ -21,8 +21,8 @@ class TestServerTemplateIntegrity(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, \
              patch.object(app, 'DATA_FILE', str(Path(tmp) / 'data.json')):
-            # Seed an empty data file so startup migrations create the default admin.
-            Path(app.DATA_FILE).write_text(_json.dumps({'servers': [], 'users': []}), encoding='utf-8')
+            # Seed a synthetic admin explicitly; startup never creates defaults.
+            Path(app.DATA_FILE).write_text(_json.dumps({'servers': [], 'users': [{'id': 'admin-id', 'username': 'admin', 'password_hash': app.hash_password('admin'), 'role': 'admin', 'enabled': True}]}), encoding='utf-8')
             with TestClient(app.app) as client:
                 login = client.post(
                     "/api/auth/login",
@@ -55,25 +55,29 @@ class TestServerTemplateIntegrity(unittest.TestCase):
         between = source[import_button:rename_modal]
         self.assertIn("</div>\n    </div>\n</div>", between)
 
-    def test_smartroute_probe_settles_before_the_grid_is_revealed(self):
-        """The host-level Smart Route probe must start together with /check and
-        settle before updateStatusCounts() reveals the grid. A serial probe
-        after the reveal makes the card pop in a round-trip after every other
-        badge (the owner-reported flicker)."""
+    def test_smartroute_probe_never_gates_the_grid(self):
+        """The host-level Smart Route probe must not delay the grid.
+
+        It used to be awaited before updateStatusCounts() so the card would not
+        pop in a round-trip later. That made the whole grid wait for five SSH
+        round trips on every page load, so the probe is now queued and its
+        answer repaints the dependent surfaces when it arrives.
+        """
         source = SERVER_TEMPLATE.read_text(encoding="utf-8")
-        start = source.index("async function checkServer()")
+        start = source.index("async function checkServer(")
         end = source.index("function updateStatusCounts", start)
         body = source[start:end]
 
-        probe = body.index("const smartRouteProbe = loadSmartRouteStatus()")
-        check = body.index("await apiCall(")
-        reveal = body.index("updateStatusCounts(data.protocols")
-        settled = body.index("smartRouteStatus = await smartRouteProbe")
-        self.assertLess(probe, check)
-        self.assertLess(settled, reveal)
-        # A second settle in `finally` would block error recovery on a slow probe.
-        self.assertNotIn("smartRouteStatus = await smartRouteProbe", body[reveal:])
+        self.assertNotIn("await smartRouteProbe", body)
+        self.assertNotIn("smartRouteStatus = await smartRouteProbe", body)
         self.assertNotIn("await loadSmartRouteStatus()", body)
+        # Queued with an explicit priority, and applied through the shared
+        # repaint path (see loadSmartRouteStatus: applyInstalledAppsVisibility,
+        # refreshExitMarks, renderSmartRouteCard, renderMarketplace).
+        self.assertIn("ProbeQueue.background('smartroute', 45,", source)
+        # The grid reveal is not conditioned on the probe.
+        reveal = body.index("updateStatusCounts(data.protocols")
+        self.assertLess(body.index("await apiCall("), reveal)
 
     def test_wgeasy_preview_function_restores_button_state(self):
         source = SERVER_TEMPLATE.read_text(encoding="utf-8")
@@ -86,14 +90,16 @@ class TestServerTemplateIntegrity(unittest.TestCase):
         self.assertIn("btn.textContent = oldText", function)
 
     def test_awg_plugin_button_sits_next_to_the_server_actions(self):
-        """The entry point must live in the existing header action row."""
+        """The plugin entry point lives in the header tools; IP config moved to the meta row."""
         source = SERVER_TEMPLATE.read_text(encoding="utf-8")
-        header = source.index('class="page-header__actions"')
-        check_btn = source.index('id="checkBtn"', header)
-        plugin_btn = source.index('id="awgPluginBtn"', header)
-        self.assertLess(plugin_btn, check_btn)
-        self.assertIn('onclick="openAwgPluginModal()"', source[plugin_btn:check_btn])
-        self.assertIn('class="awg-plugin-dot"', source[plugin_btn:check_btn])
+        start = source.index('class="page-header__actions srv-header__tools"')
+        end = source.index('<div class="srv-header__meta">', start)
+        tools = source[start:end]
+        self.assertIn('id="awgPluginBtn"', tools)
+        self.assertIn('onclick="openAwgPluginModal()"', tools)
+        self.assertIn('class="awg-plugin-dot"', tools)
+        meta = source[end:source.index('<div id="serverStatus"', end)]
+        self.assertIn('id="ipSettingsBtn"', meta)
 
     def test_awg_plugin_modal_uses_the_shared_modal_shell(self):
         source = SERVER_TEMPLATE.read_text(encoding="utf-8")
@@ -111,8 +117,9 @@ class TestServerTemplateIntegrity(unittest.TestCase):
         self.assertIn('.awg-plugin-btn.is-update .awg-plugin-dot', source)
         self.assertIn('@keyframes awgPluginPulse', source)
         self.assertIn('prefers-reduced-motion: reduce', source)
-        self.assertIn("btn.classList.remove('is-update')", source)
+        self.assertIn("btn.classList.remove('is-update', 'is-ok')", source)
         self.assertIn("btn.classList.add('is-update')", source)
+        self.assertIn("btn.classList.add('is-ok')", source)
 
     def test_awg_plugin_log_is_polled_with_offset(self):
         source = SERVER_TEMPLATE.read_text(encoding="utf-8")
@@ -154,6 +161,25 @@ class TestServerTemplateIntegrity(unittest.TestCase):
             data = _json.loads((ROOT / 'translations' / ('%s.json' % lang)).read_text(encoding='utf-8'))
             missing = [key for key in keys if key not in data]
             self.assertEqual(missing, [], '%s misses %s' % (lang, missing))
+
+    def test_vpn_card_grid_names_the_instance_as_container(self):
+        """VPN-карточка показывает ключ инстанса (awg3__2): без него не видно,
+        какой контейнер на карточке. Сервисные карточки поле не получают."""
+        source = SERVER_TEMPLATE.read_text(encoding="utf-8")
+        card_start = source.index("function updateProtocolCard(")
+        block_start = source.index("let grid = '';", card_start)
+        block_end = source.index("if (!isService && info.clients_count", block_start)
+        block = source[block_start:block_end]
+        self.assertIn("grid = buildServiceInfoGrid(proto, info);", block)
+        # поле живёт в не-сервисной ветке и рядом с портом
+        self.assertIn("} else {\n                    if (info.port) {", block)
+        self.assertIn("${_('container')}", block)
+        self.assertIn("${escapeHtml(proto)}", block)
+
+        import json as _json
+        for lang in ('en', 'ru', 'fr', 'zh', 'fa'):
+            data = _json.loads((ROOT / 'translations' / ('%s.json' % lang)).read_text(encoding='utf-8'))
+            self.assertTrue(str(data.get('container') or '').strip(), '%s misses container label' % lang)
 
     def test_awg_plugin_template_uses_only_known_translation_keys(self):
         source = SERVER_TEMPLATE.read_text(encoding="utf-8")
